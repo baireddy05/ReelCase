@@ -70,11 +70,18 @@ const DiscoverRow = memo(({ onSelect, onRequireAuth, compact = false }) => {
         return () => controller.abort();
     }, [category, reloadTick, compact]);
 
-    const isItemInWatchlist = useCallback((item) => {
-        if (!user || !item) return false;
+    const getLibraryEntry = useCallback((item) => {
+        if (!user || !item) return null;
         const list = item.media_type === 'tv' ? watchlist.series : watchlist.movies;
-        return list.some(i => String(i.id) === String(item.id));
+        return list.find(i => String(i.id) === String(item.id)) || null;
     }, [user, watchlist]);
+
+    const getEntryState = (entry, mediaType) => {
+        if (!entry) return null;
+        if (entry.watched || (mediaType === 'tv' && entry.status === 'completed')) return 'done';
+        if (mediaType === 'tv' && (entry.status === 'watching' || Number(entry.currentEpisode) > 0)) return 'watching';
+        return 'queued';
+    };
 
     const handleQuickAdd = async (e, item) => {
         e.stopPropagation();
@@ -98,6 +105,8 @@ const DiscoverRow = memo(({ onSelect, onRequireAuth, compact = false }) => {
 
     const featured = !compact && !loading && items.length > 0 ? items[0] : null;
     const gridItems = featured ? items.slice(1) : items;
+    const featuredEntry = featured ? getLibraryEntry(featured) : null;
+    const featuredState = featured ? getEntryState(featuredEntry, featured.media_type) : null;
 
     return (
         <section className="discover-section" aria-label="Discover movies and series">
@@ -172,9 +181,10 @@ const DiscoverRow = memo(({ onSelect, onRequireAuth, compact = false }) => {
                                     <p className="discover-spotlight-overview">{featured.overview}</p>
                                 )}
                                 <div className="discover-spotlight-actions">
-                                    {isItemInWatchlist(featured) ? (
-                                        <span className="btn btn--secondary btn--static">
-                                            <Check size={15} aria-hidden="true" /> In library
+                                    {featuredState ? (
+                                        <span className={`btn btn--secondary btn--static spotlight-state--${featuredState}`}>
+                                            <Check size={15} aria-hidden="true" />
+                                            {featuredState === 'done' ? 'Watched' : (featuredState === 'watching' ? `Watching · S${featuredEntry.currentSeason || 1} E${featuredEntry.currentEpisode || 0}` : 'In queue')}
                                         </span>
                                     ) : (
                                         <button
@@ -207,7 +217,9 @@ const DiscoverRow = memo(({ onSelect, onRequireAuth, compact = false }) => {
                                 </div>
                             ))
                             : gridItems.map((item) => {
-                                const inList = isItemInWatchlist(item);
+                                const entry = getLibraryEntry(item);
+                                const entryState = getEntryState(entry, item.media_type);
+                                const inList = Boolean(entry);
                                 const ratingNum = Number(item.vote_average);
                                 const rating = Number.isFinite(ratingNum) && ratingNum > 0 ? ratingNum.toFixed(1) : null;
                                 const year = getYear(item);
@@ -217,7 +229,8 @@ const DiscoverRow = memo(({ onSelect, onRequireAuth, compact = false }) => {
                                 return (
                                     <article
                                         key={`${item.media_type}-${item.id}`}
-                                        className="grid-item discover-card"
+                                        className={`grid-item discover-card${entryState ? ` grid-item--${entryState}` : ''}`}
+                                        data-state={entryState || undefined}
                                         onClick={() => onSelect(item.id, type, item)}
                                         onMouseEnter={() => schedulePrefetch(item)}
                                         onMouseLeave={() => clearTimeout(hoverTimerRef.current)}
@@ -247,13 +260,34 @@ const DiscoverRow = memo(({ onSelect, onRequireAuth, compact = false }) => {
                                             )}
                                             <button
                                                 type="button"
-                                                className={`discover-quick-add ${inList ? 'added' : ''}`}
+                                                className={`discover-quick-add${entryState ? ` added state--${entryState}` : ''}`}
                                                 onClick={(e) => handleQuickAdd(e, item)}
-                                                title={inList ? 'Saved in library' : 'Add to library'}
+                                                title={entryState === 'done' ? 'Already watched' : (entryState === 'watching' ? 'Currently watching' : (inList ? 'In your queue' : 'Add to library'))}
                                                 aria-label={inList ? `${title} is in your library` : `Add ${title} to library`}
                                             >
                                                 {inList ? <Check size={14} aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}
                                             </button>
+                                            {entryState === 'done' && (
+                                                <>
+                                                    <div className="grid-item-badge state-badge--done">
+                                                        <Check size={11} strokeWidth={2.5} aria-hidden="true" />
+                                                        <span>{type === 'series' ? 'Done' : 'Watched'}</span>
+                                                    </div>
+                                                    <div className="poster-state-rail poster-state-rail--done" aria-hidden="true">
+                                                        <div className="poster-state-rail-fill" style={{ width: '100%' }} />
+                                                    </div>
+                                                </>
+                                            )}
+                                            {entryState === 'watching' && (
+                                                <div className="grid-item-badge state-badge--watching mono-num">
+                                                    <span>S{entry.currentSeason || 1}·E{entry.currentEpisode || 0}</span>
+                                                </div>
+                                            )}
+                                            {entryState === 'queued' && (
+                                                <div className="grid-item-badge state-badge--queued">
+                                                    <span>To watch</span>
+                                                </div>
+                                            )}
                                         </div>
                                         <div className="item-content">
                                             <div className="item-details">

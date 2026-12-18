@@ -131,10 +131,10 @@ const SearchBar = ({ onSelect, onRequireAuth }) => {
         }
     };
 
-    const isItemInWatchlist = (item) => {
-        if (!user) return false;
+    const getWatchlistEntry = (item) => {
+        if (!user) return null;
         const list = item.media_type === 'tv' ? watchlist.series : watchlist.movies;
-        return list.some(i => String(i.id) === String(item.id));
+        return list.find(i => String(i.id) === String(item.id)) || null;
     };
 
     const handleQuickAdd = async (e, item) => {
@@ -199,7 +199,12 @@ const SearchBar = ({ onSelect, onRequireAuth }) => {
                         <ul id="search-results-listbox" role="listbox" aria-label="Search results">
                             {results.map((item, idx) => {
                                 const isSeries = item.media_type === 'tv';
-                                const inList = isItemInWatchlist(item);
+                                const entry = getWatchlistEntry(item);
+                                const entryState = !entry
+                                    ? null
+                                    : (entry.watched || (isSeries && entry.status === 'completed')
+                                        ? 'done'
+                                        : (isSeries && (entry.status === 'watching' || Number(entry.currentEpisode) > 0) ? 'watching' : 'queued'));
                                 const isHighlighted = idx === highlightedIndex;
                                 const rating = Number(item.vote_average) > 0 ? Number(item.vote_average).toFixed(1) : null;
                                 const title = item.title || item.name || 'Untitled';
@@ -245,9 +250,14 @@ const SearchBar = ({ onSelect, onRequireAuth }) => {
                                         </div>
 
                                         <div className="search-item-action">
-                                            {inList ? (
-                                                <span className="in-list-badge" title="Saved in your library">
-                                                    <Check size={14} aria-hidden="true" /> Saved
+                                            {entryState ? (
+                                                <span className={`in-list-badge in-list-badge--${entryState}`} title="Saved in your library">
+                                                    {entryState === 'done' && <Check size={13} aria-hidden="true" />}
+                                                    {entryState === 'done'
+                                                        ? (isSeries ? 'Done' : 'Watched')
+                                                        : (entryState === 'watching'
+                                                            ? `S${entry.currentSeason || 1}·E${entry.currentEpisode || 0}`
+                                                            : 'To watch')}
                                                 </span>
                                             ) : (
                                                 <button

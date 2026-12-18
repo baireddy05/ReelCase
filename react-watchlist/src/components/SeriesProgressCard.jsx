@@ -146,10 +146,14 @@ const SeriesProgressCard = memo(({ item, onClick }) => {
 
     const title = item.title || 'Untitled';
     const year = getYear(item);
+    const isCompleted = Boolean(item.watched || item.status === 'completed');
+    const isWatching = !isCompleted && (item.status === 'watching' || Number(item.currentEpisode) > 0);
+    const visualState = isCompleted ? 'done' : (isWatching ? 'watching' : 'queued');
 
     return (
         <article
-            className={`watching-card ${item.favorite ? 'is-favorite' : ''}`}
+            className={`watching-card watching-card--${visualState} ${item.favorite ? 'is-favorite' : ''}`}
+            data-state={visualState}
             onMouseEnter={handleMouseEnter}
             onMouseLeave={handleMouseLeave}
         >
@@ -184,6 +188,11 @@ const SeriesProgressCard = memo(({ item, onClick }) => {
             <div className="watching-details">
                 <div className="watching-header">
                     <div className="watching-title-block">
+                        <div className="watching-state-line">
+                            <span className={`state-chip state-chip--${visualState}`}>
+                                {isCompleted ? 'Completed' : (isWatching ? 'Watching' : 'Plan to watch')}
+                            </span>
+                        </div>
                         <h3 className="watching-title" title={title}>
                             <button
                                 type="button"

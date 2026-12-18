@@ -530,6 +530,20 @@ const DetailModal = ({ show, data, type: propType, onClose, onRequireAuth }) => 
                         </div>
 
                         <div className="detail-meta-row mono-num">
+                            {isInWatchlist && (
+                                <span className={`meta-pill meta-pill--state-${currentActiveStatus === 'completed' ? 'done' : (currentActiveStatus === 'watching' ? 'watching' : 'queued')}`}>
+                                    {currentActiveStatus === 'completed' ? (
+                                        <>
+                                            <Check size={12} strokeWidth={2.5} aria-hidden="true" />
+                                            {isMovie ? 'Watched' : 'Completed'}
+                                        </>
+                                    ) : currentActiveStatus === 'watching' ? (
+                                        `Watching · S${selectedSeason} E${selectedEpisode}`
+                                    ) : (
+                                        isMovie ? 'To watch' : 'Plan to watch'
+                                    )}
+                                </span>
+                            )}
                             <span className="meta-pill">{getYear(data) || 'N/A'}</span>
                             {isMovie && Number(data.runtime) > 0 && (
                                 <span className="meta-pill">{data.runtime} min</span>

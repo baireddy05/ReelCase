@@ -42,13 +42,14 @@ const LibraryToolbar = ({
     return (
         <div className="toolbar-row">
             <div className="sub-filters-container" role="group" aria-label="Filter titles">
-                {filters.map(({ id, label, count, Icon, highlight, isFav }) => {
+                {filters.map(({ id, label, count, Icon, highlight, isFav, variant }) => {
                     const isActive = activeFilter === id;
+                    const variantClass = variant ? ` pill--${variant}` : '';
                     return (
                         <button
                             key={id}
                             type="button"
-                            className={`sub-filter-pill ${isActive ? 'active' : ''} ${highlight ? 'highlight' : ''} ${isFav ? 'fav-pill' : ''}`}
+                            className={`sub-filter-pill ${isActive ? 'active' : ''} ${highlight ? 'highlight' : ''} ${isFav ? 'fav-pill' : ''}${variantClass}`}
                             onClick={() => onFilterChange(id)}
                             aria-pressed={isActive}
                         >

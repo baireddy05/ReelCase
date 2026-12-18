@@ -398,16 +398,16 @@ function filterTitles(query){
 
     const movieFilters = useMemo(() => [
         { id: 'all', label: 'All', count: categorized.counts.moviesAll },
-        { id: 'unwatched', label: 'To watch', count: categorized.counts.moviesUnwatched },
-        { id: 'watched', label: 'Watched', count: categorized.counts.moviesWatched },
+        { id: 'unwatched', label: 'To watch', count: categorized.counts.moviesUnwatched, Icon: Clock, variant: 'queued' },
+        { id: 'watched', label: 'Watched', count: categorized.counts.moviesWatched, Icon: CheckCircle2, variant: 'done' },
         { id: 'favorites', label: 'Favorites', count: categorized.counts.moviesFav, Icon: Heart, isFav: true }
     ], [categorized.counts]);
 
     const seriesFilters = useMemo(() => [
         { id: 'all', label: 'All', count: categorized.counts.seriesAll },
         { id: 'watching', label: 'Watching', count: categorized.counts.seriesWatching, Icon: PlayCircle, highlight: true },
-        { id: 'plan', label: 'Plan', count: categorized.counts.seriesPlan, Icon: Clock },
-        { id: 'completed', label: 'Done', count: categorized.counts.seriesDone, Icon: CheckCircle2 },
+        { id: 'plan', label: 'Plan', count: categorized.counts.seriesPlan, Icon: Clock, variant: 'queued' },
+        { id: 'completed', label: 'Done', count: categorized.counts.seriesDone, Icon: CheckCircle2, variant: 'done' },
         { id: 'favorites', label: 'Favorites', count: categorized.counts.seriesFav, Icon: Heart, isFav: true }
     ], [categorized.counts]);
 
@@ -566,9 +566,13 @@ function filterTitles(query){
                                             )}
 
                                             {(moviesFilter === 'all' || moviesFilter === 'unwatched') && (moviesFilter === 'unwatched' || categorized.unwatchedMovies.length > 0) && (
-                                                <div className="list-category">
-                                                    <div className="category-header">
-                                                        <h2>To watch</h2>
+                                                <div className="list-category list-category--queued">
+                                                    <div className="category-header category-header--queued">
+                                                        <div className="category-heading-group">
+                                                            <span className="section-state-dot section-state-dot--queued" aria-hidden="true" />
+                                                            <h2>To watch</h2>
+                                                            <span className="section-state-hint">Up next</span>
+                                                        </div>
                                                         <span className="count-label mono-num">{categorized.unwatchedMovies.length}</span>
                                                     </div>
                                                     {categorized.unwatchedMovies.length === 0 ? (
@@ -584,9 +588,13 @@ function filterTitles(query){
                                             )}
 
                                             {(moviesFilter === 'all' || moviesFilter === 'watched') && (moviesFilter === 'watched' || categorized.watchedMovies.length > 0) && (
-                                                <div className="list-category">
-                                                    <div className="category-header">
-                                                        <h2>Watched movies</h2>
+                                                <div className="list-category list-category--done">
+                                                    <div className="category-header category-header--done">
+                                                        <div className="category-heading-group">
+                                                            <CheckCircle2 size={16} className="section-state-icon section-state-icon--done" aria-hidden="true" />
+                                                            <h2>Watched movies</h2>
+                                                            <span className="section-state-hint">Finished</span>
+                                                        </div>
                                                         <span className="count-label mono-num">{categorized.watchedMovies.length}</span>
                                                     </div>
                                                     {categorized.watchedMovies.length === 0 ? (
@@ -672,9 +680,13 @@ function filterTitles(query){
                                             )}
 
                                             {(seriesFilter === 'all' || seriesFilter === 'watching') && (
-                                                <div className="list-category">
-                                                    <div className="category-header">
-                                                        <h2>Currently watching</h2>
+                                                <div className="list-category list-category--watching">
+                                                    <div className="category-header category-header--watching">
+                                                        <div className="category-heading-group">
+                                                            <PlayCircle size={16} className="section-state-icon section-state-icon--watching" aria-hidden="true" />
+                                                            <h2>Currently watching</h2>
+                                                            <span className="section-state-hint">In progress</span>
+                                                        </div>
                                                         <span className="count-label mono-num">{categorized.watchingSeries.length}</span>
                                                     </div>
                                                     {categorized.watchingSeries.length === 0 ? (
@@ -693,9 +705,13 @@ function filterTitles(query){
                                             )}
 
                                             {(seriesFilter === 'all' || seriesFilter === 'plan') && (seriesFilter === 'plan' || categorized.planToWatchSeries.length > 0) && (
-                                                <div className="list-category">
-                                                    <div className="category-header">
-                                                        <h2>Plan to watch</h2>
+                                                <div className="list-category list-category--queued">
+                                                    <div className="category-header category-header--queued">
+                                                        <div className="category-heading-group">
+                                                            <span className="section-state-dot section-state-dot--queued" aria-hidden="true" />
+                                                            <h2>Plan to watch</h2>
+                                                            <span className="section-state-hint">Up next</span>
+                                                        </div>
                                                         <span className="count-label mono-num">{categorized.planToWatchSeries.length}</span>
                                                     </div>
                                                     {categorized.planToWatchSeries.length === 0 ? (
@@ -711,9 +727,13 @@ function filterTitles(query){
                                             )}
 
                                             {(seriesFilter === 'all' || seriesFilter === 'completed') && (seriesFilter === 'completed' || categorized.completedSeries.length > 0) && (
-                                                <div className="list-category">
-                                                    <div className="category-header">
-                                                        <h2>Completed series</h2>
+                                                <div className="list-category list-category--done">
+                                                    <div className="category-header category-header--done">
+                                                        <div className="category-heading-group">
+                                                            <CheckCircle2 size={16} className="section-state-icon section-state-icon--done" aria-hidden="true" />
+                                                            <h2>Completed series</h2>
+                                                            <span className="section-state-hint">Finished</span>
+                                                        </div>
                                                         <span className="count-label mono-num">{categorized.completedSeries.length}</span>
                                                     </div>
                                                     {categorized.completedSeries.length === 0 ? (

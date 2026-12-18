@@ -2,7 +2,7 @@ import React, { memo, useRef, useEffect } from 'react';
 import { tmdb, getPosterUrl, handleImageError, getYear } from '../services/tmdb';
 import { useWatchlist } from '../contexts/WatchlistContext';
 import { calculateSeriesProgress } from '../utils/seriesProgress';
-import { Eye, Trash2, Heart, Star, Check, CheckCircle2 } from 'lucide-react';
+import { Eye, Trash2, Heart, Star, Check, CheckCircle2, Film, Tv } from 'lucide-react';
 
 const GridItem = memo(({ item, type, onClick }) => {
     const { requestDelete, toggleWatched, toggleFavorite } = useWatchlist();
@@ -44,16 +44,22 @@ const GridItem = memo(({ item, type, onClick }) => {
 
     const isSeries = type === 'series';
     const progress = isSeries ? calculateSeriesProgress(item) : null;
+    const isWatched = Boolean(item.watched || (isSeries && item.status === 'completed'));
+    const isWatching = Boolean(isSeries && !isWatched && (item.status === 'watching' || Number(item.currentEpisode) > 0));
+    const visualState = isWatched ? 'done' : (isWatching ? 'watching' : 'queued');
+
     const yearDisplay = getYear(item);
     const ratingNum = Number(item.vote_average);
     const rating = Number.isFinite(ratingNum) && ratingNum > 0 ? ratingNum.toFixed(1) : null;
     const runtimeNum = Number(item.runtime);
     const seasonsNum = Number(item.total_seasons);
     const title = item.title || 'Untitled';
+    const barPercent = isWatched ? 100 : (isWatching ? Math.max(8, progress?.percentage || 0) : 0);
 
     return (
         <article
-            className={`grid-item ${item.watched ? 'item-watched' : ''} ${item.favorite ? 'is-fav' : ''}`}
+            className={`grid-item grid-item--${visualState} ${isSeries ? 'is-series' : 'is-movie'} ${item.favorite ? 'is-fav' : ''}`}
+            data-state={visualState}
             onClick={handleCardClick}
             onMouseEnter={handleMouseEnter}
             onMouseLeave={handleMouseLeave}
@@ -66,7 +72,7 @@ const GridItem = memo(({ item, type, onClick }) => {
                     e.stopPropagation();
                     handleCardClick();
                 }}
-                aria-label={`Open details for ${title}`}
+                aria-label={`Open details for ${title} (${isWatched ? 'watched' : isWatching ? 'watching' : 'to watch'})`}
             />
 
             <div className="poster-frame">
@@ -96,22 +102,22 @@ const GridItem = memo(({ item, type, onClick }) => {
                     </div>
                 )}
 
-                {isSeries && item.watched && (
-                    <div className="grid-item-badge completed-badge">
-                        <CheckCircle2 size={11} aria-hidden="true" />
-                        <span>Done</span>
+                {isWatched && (
+                    <div className="grid-item-badge state-badge--done">
+                        <Check size={11} strokeWidth={2.5} aria-hidden="true" />
+                        <span>{isSeries ? 'Done' : 'Watched'}</span>
                     </div>
                 )}
-                {isSeries && !item.watched && Number(item.currentEpisode) > 0 && (
-                    <div className="grid-item-badge progress-badge mono-num">
+                {isWatching && (
+                    <div className="grid-item-badge state-badge--watching mono-num">
                         <span>S{item.currentSeason || 1}·E{item.currentEpisode}</span>
-                        {progress?.hasKnownTotal && <span>({progress.percentage}%)</span>}
+                        {progress?.hasKnownTotal && <span>{progress.percentage}%</span>}
                     </div>
                 )}
-                {!isSeries && item.watched && (
-                    <div className="grid-item-badge watched-badge">
-                        <Check size={11} aria-hidden="true" />
-                        <span>Watched</span>
+
+                {barPercent > 0 && (
+                    <div className={`poster-state-rail poster-state-rail--${visualState}`} aria-hidden="true">
+                        <div className="poster-state-rail-fill" style={{ width: `${barPercent}%` }} />
                     </div>
                 )}
             </div>
@@ -120,12 +126,17 @@ const GridItem = memo(({ item, type, onClick }) => {
                 <div className="item-details">
                     <h3 className="item-title" title={title}>{title}</h3>
                     <div className="item-meta mono-num">
+                        {isSeries ? (
+                            <Tv size={11} className="item-type-icon" aria-hidden="true" />
+                        ) : (
+                            <Film size={11} className="item-type-icon" aria-hidden="true" />
+                        )}
                         <span>{yearDisplay || 'N/A'}</span>
                         {isSeries && seasonsNum > 0 && (
-                            <span> · {seasonsNum} {seasonsNum === 1 ? 'season' : 'seasons'}</span>
+                            <span>· {seasonsNum}S</span>
                         )}
                         {!isSeries && runtimeNum > 0 && (
-                            <span> · {runtimeNum}m</span>
+                            <span>· {runtimeNum}m</span>
                         )}
                     </div>
                 </div>
@@ -133,13 +144,23 @@ const GridItem = memo(({ item, type, onClick }) => {
                 <div className="item-actions">
                     <button
                         type="button"
-                        className={`action-btn toggle-watched ${item.watched ? 'watched' : ''}`}
-                        title={item.watched ? 'Mark as unwatched' : 'Mark as watched'}
+                        className={`action-btn toggle-watched ${isWatched ? 'watched' : ''}`}
+                        title={isWatched ? 'Mark as unwatched' : 'Mark as watched'}
                         onClick={handleToggleWatched}
-                        aria-label={item.watched ? `Mark ${title} as unwatched` : `Mark ${title} as watched`}
-                        aria-pressed={Boolean(item.watched)}
+                        aria-label={isWatched ? `Mark ${title} as unwatched` : `Mark ${title} as watched`}
+                        aria-pressed={isWatched}
                     >
-                        <Eye size={15} aria-hidden="true" />
+                        {isWatched ? (
+                            <>
+                                <CheckCircle2 size={14} aria-hidden="true" />
+                                <span className="action-btn-label">{isSeries ? 'Done' : 'Watched'}</span>
+                            </>
+                        ) : (
+                            <>
+                                <Eye size={14} aria-hidden="true" />
+                                <span className="action-btn-label">Watch</span>
+                            </>
+                        )}
                     </button>
                     <button
                         type="button"
@@ -148,7 +169,7 @@ const GridItem = memo(({ item, type, onClick }) => {
                         onClick={handleRemove}
                         aria-label={`Remove ${title} from library`}
                     >
-                        <Trash2 size={15} aria-hidden="true" />
+                        <Trash2 size={14} aria-hidden="true" />
                     </button>
                 </div>
             </div>
