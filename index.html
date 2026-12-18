@@ -2,13 +2,13 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Reelcase</title>
-    <meta name="theme-color" content="#f8fafc" id="themeColorMeta">
+    <meta name="theme-color" content="#f4f4f1" id="themeColorMeta">
     <link rel="icon" type="image/svg+xml" href="logo.svg">
     <link rel="apple-touch-icon" href="logo.png">
     <link rel="stylesheet" href="style.css">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.2.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.2.0/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
 </head>
 <body>
 
@@ -19,45 +19,47 @@
                 <h1>Reelcase</h1>
             </div>
             <div class="header-actions">
-                <button id="darkModeToggle" class="dark-mode-toggle" title="Toggle Dark Mode">
-                    <i class="fa-solid fa-moon"></i>
+                <button type="button" id="darkModeToggle" class="dark-mode-toggle" title="Toggle Dark Mode" aria-label="Toggle dark mode">
+                    <i class="fa-solid fa-moon" aria-hidden="true"></i>
                 </button>
-                <button id="loginBtn" class="auth-btn outline"><i class="fa-solid fa-right-to-bracket"></i> Login</button>
-                <button id="logoutBtn" class="auth-btn outline" style="display: none;"><i class="fa-solid fa-right-from-bracket"></i> Logout</button>
+                <button type="button" id="loginBtn" class="auth-btn outline"><i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i> Login</button>
+                <button type="button" id="logoutBtn" class="auth-btn outline" style="display: none;"><i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i> Logout</button>
             </div>
         </header>
 
         <main>
             <div class="search-section">
-                <input type="text" id="searchInput" placeholder="Search for a movie or series...">
+                <input type="text" id="searchInput" placeholder="Search for a movie or series..." aria-label="Search for a movie or series" autocomplete="off">
                 <div id="searchResults" class="search-results"></div>
             </div>
 
             <!-- Desktop Tabs -->
-            <div class="tabs desktop-only"></div>
+            <div class="tabs desktop-only" role="tablist" aria-label="Library sections"></div>
 
             <div id="bucketLists"></div>
         </main>
     </div>
 
     <!-- Mobile Bottom Navigation -->
-    <nav class="bottom-nav mobile-only"></nav>
+    <nav class="bottom-nav mobile-only" aria-label="Mobile navigation"></nav>
 
     <!-- Modals -->
-    <div id="detailModalOverlay" class="modal-overlay"></div>
-    <div id="confirmModalOverlay" class="modal-overlay"></div>
+    <div id="detailModalOverlay" class="modal-overlay" role="dialog" aria-modal="true"></div>
+    <div id="confirmModalOverlay" class="modal-overlay" role="alertdialog" aria-modal="true"></div>
     
     <!-- Auth Modal -->
-    <div id="authModalOverlay" class="modal-overlay">
+    <div id="authModalOverlay" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
         <div class="auth-container" id="authContainer">
-            <h2>Authentication</h2>
-            <button id="googleSignInBtn" class="google-btn">
-                <i class="fa-brands fa-google"></i> Sign in with Google
+            <h2 id="authModalTitle">Sign in to Reelcase</h2>
+            <button type="button" id="googleSignInBtn" class="google-btn">
+                <i class="fa-brands fa-google" aria-hidden="true"></i> Sign in with Google
             </button>
             <div class="divider"><span>OR</span></div>
             <form id="emailLoginForm">
-                <input type="email" id="emailInput" placeholder="Email" required>
-                <input type="password" id="passwordInput" placeholder="Password" required>
+                <label for="emailInput" class="sr-only">Email</label>
+                <input type="email" id="emailInput" placeholder="Email" autocomplete="email" required>
+                <label for="passwordInput" class="sr-only">Password</label>
+                <input type="password" id="passwordInput" placeholder="Password" autocomplete="current-password" minlength="6" required>
                 <button type="submit" class="email-btn">Login</button>
             </form>
             <a href="#" id="toggleAuthModeBtn" class="toggle-auth">Need an account? Sign Up</a>

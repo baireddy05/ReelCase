@@ -1,248 +1,275 @@
 import React, { useEffect, useState, useRef, useCallback, memo } from 'react';
-import { ChevronLeft, ChevronRight, Star, Plus, Check, Sparkles, TrendingUp, Trophy } from 'lucide-react';
+import { Star, Plus, Check, TrendingUp, Trophy, RotateCcw, Film, Tv } from 'lucide-react';
 import { tmdb, getPosterUrl, handleImageError, getYear } from '../services/tmdb';
 import { useWatchlist } from '../contexts/WatchlistContext';
 import { useAuth } from '../contexts/AuthContext';
 
-const DiscoverRow = memo(({ onSelect }) => {
+const CATEGORIES = [
+    { id: 'all', label: 'Trending', Icon: TrendingUp },
+    { id: 'movies', label: 'Movies', Icon: Film },
+    { id: 'tv', label: 'Series', Icon: Tv },
+    { id: 'top_rated', label: 'Top rated', Icon: Trophy }
+];
+
+const DiscoverRow = memo(({ onSelect, onRequireAuth, compact = false }) => {
     const { watchlist, addToWatchlist } = useWatchlist();
     const { user } = useAuth();
     const [items, setItems] = useState([]);
     const [loading, setLoading] = useState(true);
-    const [category, setCategory] = useState('all'); // 'all' | 'movies' | 'tv' | 'top_rated'
-    const [canLeft, setCanLeft] = useState(false);
-    const [canRight, setCanRight] = useState(true);
-    const scrollRef = useRef(null);
-    const dragRef = useRef({ down: false, startX: 0, startScroll: 0, moved: false });
+    const [error, setError] = useState(false);
+    const [category, setCategory] = useState('all');
+    const [reloadTick, setReloadTick] = useState(0);
+    const hoverTimerRef = useRef(null);
+
+    useEffect(() => () => clearTimeout(hoverTimerRef.current), []);
 
     useEffect(() => {
         const controller = new AbortController();
         setLoading(true);
+        setError(false);
 
         (async () => {
             try {
                 let data;
+                const opts = { signal: controller.signal };
                 if (category === 'top_rated') {
-                    data = await tmdb.topRated('movie');
+                    data = await tmdb.topRated('movie', opts);
                 } else if (category === 'movies') {
-                    data = await tmdb.trending('movie', 'week');
+                    data = await tmdb.trending('movie', 'week', opts);
                 } else if (category === 'tv') {
-                    data = await tmdb.trending('tv', 'week');
+                    data = await tmdb.trending('tv', 'week', opts);
                 } else {
-                    data = await tmdb.trending('all', 'week');
+                    data = await tmdb.trending('all', 'week', opts);
                 }
 
                 if (controller.signal.aborted) return;
 
-                const defaultMediaType = category === 'movies' || category === 'top_rated' ? 'movie' : (category === 'tv' ? 'tv' : 'movie');
-                const rawList = (data?.results || [])
+                if (!data?.results) {
+                    setItems([]);
+                    setError(true);
+                    return;
+                }
+
+                const defaultMediaType = category === 'tv' ? 'tv' : 'movie';
+                const rawList = data.results
                     .map(r => ({ ...r, media_type: r.media_type || defaultMediaType }))
                     .filter(r => (r.media_type === 'movie' || r.media_type === 'tv') && r.poster_path)
-                    .slice(0, 16);
+                    .slice(0, compact ? 12 : 19);
 
                 setItems(rawList);
+            } catch {
+                if (!controller.signal.aborted) {
+                    setItems([]);
+                    setError(true);
+                }
             } finally {
                 if (!controller.signal.aborted) setLoading(false);
             }
         })();
 
         return () => controller.abort();
-    }, [category]);
+    }, [category, reloadTick, compact]);
 
-    const updateArrows = useCallback(() => {
-        const el = scrollRef.current;
-        if (!el) return;
-        setCanLeft(el.scrollLeft > 6);
-        setCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 6);
-    }, []);
-
-    useEffect(() => {
-        updateArrows();
-        window.addEventListener('resize', updateArrows);
-        return () => window.removeEventListener('resize', updateArrows);
-    }, [items, updateArrows]);
-
-    const scrollBy = useCallback((dir) => {
-        const el = scrollRef.current;
-        if (!el) return;
-        el.scrollBy({ left: dir * Math.max(el.clientWidth * 0.75, 280), behavior: 'smooth' });
-    }, []);
-
-    // Shift vertical wheel into horizontal scroll
-    const onWheel = useCallback((e) => {
-        const el = scrollRef.current;
-        if (!el) return;
-        if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
-            const atStart = el.scrollLeft <= 0 && e.deltaY < 0;
-            const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 1 && e.deltaY > 0;
-            if (!atStart && !atEnd) {
-                e.preventDefault();
-                el.scrollBy({ left: e.deltaY, behavior: 'auto' });
-            }
-        }
-    }, []);
-
-    // Drag-to-scroll
-    const onPointerDown = (e) => {
-        const el = scrollRef.current;
-        if (!el) return;
-        dragRef.current = { down: true, startX: e.clientX, startScroll: el.scrollLeft, moved: false };
-    };
-
-    const onPointerMove = (e) => {
-        const d = dragRef.current;
-        const el = scrollRef.current;
-        if (!d.down || !el) return;
-        const dx = e.clientX - d.startX;
-        if (Math.abs(dx) > 6) d.moved = true;
-        if (d.moved) el.scrollLeft = d.startScroll - dx;
-    };
-
-    const endDrag = () => { dragRef.current.down = false; };
-
-    const onCardClick = (item) => {
-        if (dragRef.current.moved) { 
-            dragRef.current.moved = false; 
-            return; 
-        }
-        onSelect(item.id, item.media_type === 'tv' ? 'series' : 'movie', item);
-    };
-
-    const isItemInWatchlist = (item) => {
-        if (!user) return false;
+    const isItemInWatchlist = useCallback((item) => {
+        if (!user || !item) return false;
         const list = item.media_type === 'tv' ? watchlist.series : watchlist.movies;
-        return list.some(i => i.id === item.id);
-    };
+        return list.some(i => String(i.id) === String(item.id));
+    }, [user, watchlist]);
 
     const handleQuickAdd = async (e, item) => {
         e.stopPropagation();
         if (!user) {
-            onSelect(item.id, item.media_type === 'tv' ? 'series' : 'movie', item);
+            onRequireAuth?.();
             return;
         }
-        await addToWatchlist(item, item.media_type === 'tv' ? 'series' : 'movie', 'plan_to_watch');
+        const type = item.media_type === 'tv' ? 'series' : 'movie';
+        const cached = tmdb.getCachedDetails(item.id, type);
+        await addToWatchlist(cached ? { ...item, ...cached } : item, type, 'plan_to_watch');
     };
 
+    const schedulePrefetch = (item) => {
+        clearTimeout(hoverTimerRef.current);
+        if (!item?.id) return;
+        const type = item.media_type === 'tv' ? 'series' : 'movie';
+        hoverTimerRef.current = setTimeout(() => {
+            tmdb.getDetails(item.id, type);
+        }, 100);
+    };
+
+    const featured = !compact && !loading && items.length > 0 ? items[0] : null;
+    const gridItems = featured ? items.slice(1) : items;
+
     return (
-        <section className="discover-row" aria-label="Discover entertainment">
+        <section className="discover-section" aria-label="Discover movies and series">
             <div className="discover-header">
-                <div className="discover-title-wrap">
-                    <div className="discover-title-icon-badge">
-                        <Sparkles size={18} />
-                    </div>
-                    <div>
-                        <h2>Discover & Trending</h2>
-                        <p className="discover-subtitle">Explore what's popular and critically acclaimed</p>
-                    </div>
+                <div className="discover-title-block">
+                    <h2>{compact ? 'Trending this week' : 'Discover'}</h2>
+                    <p className="discover-subtitle">
+                        {compact ? 'Popular picks from TMDb right now.' : 'Popular and top-rated releases from TMDb.'}
+                    </p>
                 </div>
 
-                <div className="discover-controls">
-                    <div className="discover-filter-chips">
-                        <button 
-                            className={`filter-chip ${category === 'all' ? 'active' : ''}`}
-                            onClick={() => setCategory('all')}
-                        >
-                            <TrendingUp size={13} /> Trending
-                        </button>
-                        <button 
-                            className={`filter-chip ${category === 'movies' ? 'active' : ''}`}
-                            onClick={() => setCategory('movies')}
-                        >
-                            Movies
-                        </button>
-                        <button 
-                            className={`filter-chip ${category === 'tv' ? 'active' : ''}`}
-                            onClick={() => setCategory('tv')}
-                        >
-                            TV Shows
-                        </button>
-                        <button 
-                            className={`filter-chip ${category === 'top_rated' ? 'active' : ''}`}
-                            onClick={() => setCategory('top_rated')}
-                        >
-                            <Trophy size={13} /> Top Rated
-                        </button>
-                    </div>
-
-                    <div className="discover-nav-buttons">
-                        <button className="discover-arrow" onClick={() => scrollBy(-1)} disabled={!canLeft} aria-label="Scroll left">
-                            <ChevronLeft size={18} />
-                        </button>
-                        <button className="discover-arrow" onClick={() => scrollBy(1)} disabled={!canRight} aria-label="Scroll right">
-                            <ChevronRight size={18} />
-                        </button>
-                    </div>
-                </div>
-            </div>
-
-            <div
-                className="discover-scroll"
-                ref={scrollRef}
-                onScroll={updateArrows}
-                onWheel={onWheel}
-                onPointerDown={onPointerDown}
-                onPointerMove={onPointerMove}
-                onPointerUp={endDrag}
-                onPointerLeave={endDrag}
-            >
-                {loading
-                    ? Array.from({ length: 8 }).map((_, i) => (
-                        <div key={i} className="discover-skeleton-card">
-                            <div className="skeleton-poster" />
-                            <div className="skeleton-title" />
-                            <div className="skeleton-meta" />
-                        </div>
-                    ))
-                    : items.map(item => {
-                        const inList = isItemInWatchlist(item);
-                        const rating = item.vote_average ? item.vote_average.toFixed(1) : null;
-                        const year = getYear(item);
-
+                <div className="sub-filters-container" role="group" aria-label="Discover categories">
+                    {CATEGORIES.map(({ id, label, Icon }) => {
+                        const isActive = category === id;
                         return (
-                            <div
-                                key={`${item.media_type}-${item.id}`}
-                                className="discover-card"
-                                onClick={() => onCardClick(item)}
-                                onMouseEnter={() => { if (item?.id) tmdb.getDetails(item.id, item.media_type === 'tv' ? 'series' : 'movie'); }}
-                                title={item.title || item.name}
+                            <button
+                                key={id}
+                                type="button"
+                                className={`sub-filter-pill ${isActive ? 'active' : ''}`}
+                                onClick={() => setCategory(id)}
+                                aria-pressed={isActive}
                             >
-                                <div className="discover-card-poster-wrap">
-                                    <img
-                                        src={getPosterUrl(item.poster_path, 'w500')}
-                                        alt={item.title || item.name || ''}
-                                        loading="lazy"
-                                        decoding="async"
-                                        onError={handleImageError}
-                                    />
-                                    {rating && (
-                                        <div className="discover-rating-badge">
-                                            <Star size={11} fill="currentColor" /> {rating}
-                                        </div>
-                                    )}
-                                    <div className="discover-hover-overlay">
-                                        <button 
-                                            type="button" 
-                                            className={`discover-quick-add ${inList ? 'added' : ''}`}
-                                            onClick={(e) => handleQuickAdd(e, item)}
-                                            title={inList ? "Already in your library" : "Quick add to Watchlist"}
-                                            aria-label="Add to watchlist"
-                                        >
-                                            {inList ? <Check size={16} /> : <Plus size={16} />}
-                                        </button>
-                                    </div>
-                                </div>
-                                <div className="discover-card-details">
-                                    <span className="discover-title">{item.title || item.name}</span>
-                                    <div className="discover-card-meta">
-                                        <span>{year || 'N/A'}</span>
-                                        <span>&bull;</span>
-                                        <span className="discover-media-tag">{item.media_type === 'tv' ? 'Series' : 'Movie'}</span>
-                                    </div>
-                                </div>
-                            </div>
+                                <Icon size={13} aria-hidden="true" />
+                                <span>{label}</span>
+                            </button>
                         );
                     })}
+                </div>
             </div>
+
+            {error && !loading ? (
+                <div className="empty-library-view">
+                    <p className="empty-msg">Could not load titles from TMDb right now.</p>
+                    <button
+                        type="button"
+                        className="btn btn--secondary"
+                        onClick={() => setReloadTick((t) => t + 1)}
+                    >
+                        <RotateCcw size={15} aria-hidden="true" /> Try again
+                    </button>
+                </div>
+            ) : (
+                <>
+                    {featured && (
+                        <article
+                            className="discover-spotlight"
+                            onMouseEnter={() => schedulePrefetch(featured)}
+                            onMouseLeave={() => clearTimeout(hoverTimerRef.current)}
+                        >
+                            <div className="discover-spotlight-media" aria-hidden="true">
+                                <img
+                                    src={getPosterUrl(featured.backdrop_path || featured.poster_path, 'w1280')}
+                                    alt=""
+                                    decoding="async"
+                                    onError={handleImageError}
+                                />
+                                <div className="discover-spotlight-fade" />
+                            </div>
+
+                            <div className="discover-spotlight-content">
+                                <div className="discover-spotlight-meta mono-num">
+                                    <span>{featured.media_type === 'tv' ? 'Series' : 'Movie'}</span>
+                                    {getYear(featured) && <span>· {getYear(featured)}</span>}
+                                    {Number(featured.vote_average) > 0 && (
+                                        <span className="spotlight-rating">
+                                            · <Star size={12} fill="currentColor" aria-hidden="true" /> {Number(featured.vote_average).toFixed(1)}
+                                        </span>
+                                    )}
+                                </div>
+                                <h3>{featured.title || featured.name}</h3>
+                                {featured.overview && (
+                                    <p className="discover-spotlight-overview">{featured.overview}</p>
+                                )}
+                                <div className="discover-spotlight-actions">
+                                    {isItemInWatchlist(featured) ? (
+                                        <span className="btn btn--secondary btn--static">
+                                            <Check size={15} aria-hidden="true" /> In library
+                                        </span>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            className="btn btn--primary"
+                                            onClick={(e) => handleQuickAdd(e, featured)}
+                                        >
+                                            <Plus size={15} aria-hidden="true" /> Add to library
+                                        </button>
+                                    )}
+                                    <button
+                                        type="button"
+                                        className="btn btn--secondary"
+                                        onClick={() => onSelect(featured.id, featured.media_type === 'tv' ? 'series' : 'movie', featured)}
+                                    >
+                                        Open details
+                                    </button>
+                                </div>
+                            </div>
+                        </article>
+                    )}
+
+                    <div className="item-grid discover-grid">
+                        {loading
+                            ? Array.from({ length: compact ? 12 : 18 }).map((_, i) => (
+                                <div key={i} className="discover-skeleton-card" aria-hidden="true">
+                                    <div className="skeleton-poster" />
+                                    <div className="skeleton-title" />
+                                    <div className="skeleton-meta" />
+                                </div>
+                            ))
+                            : gridItems.map((item) => {
+                                const inList = isItemInWatchlist(item);
+                                const ratingNum = Number(item.vote_average);
+                                const rating = Number.isFinite(ratingNum) && ratingNum > 0 ? ratingNum.toFixed(1) : null;
+                                const year = getYear(item);
+                                const title = item.title || item.name || 'Untitled';
+                                const type = item.media_type === 'tv' ? 'series' : 'movie';
+
+                                return (
+                                    <article
+                                        key={`${item.media_type}-${item.id}`}
+                                        className="grid-item discover-card"
+                                        onClick={() => onSelect(item.id, type, item)}
+                                        onMouseEnter={() => schedulePrefetch(item)}
+                                        onMouseLeave={() => clearTimeout(hoverTimerRef.current)}
+                                    >
+                                        <button
+                                            type="button"
+                                            className="card-cover-btn"
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                onSelect(item.id, type, item);
+                                            }}
+                                            aria-label={`Open details for ${title}`}
+                                        />
+                                        <div className="poster-frame">
+                                            <img
+                                                src={getPosterUrl(item.poster_path, 'w500')}
+                                                alt={title}
+                                                loading="lazy"
+                                                decoding="async"
+                                                onError={handleImageError}
+                                            />
+                                            {rating && (
+                                                <div className="grid-rating-badge mono-num" aria-label={`Rated ${rating} out of 10`}>
+                                                    <Star size={10} fill="currentColor" aria-hidden="true" />
+                                                    <span>{rating}</span>
+                                                </div>
+                                            )}
+                                            <button
+                                                type="button"
+                                                className={`discover-quick-add ${inList ? 'added' : ''}`}
+                                                onClick={(e) => handleQuickAdd(e, item)}
+                                                title={inList ? 'Saved in library' : 'Add to library'}
+                                                aria-label={inList ? `${title} is in your library` : `Add ${title} to library`}
+                                            >
+                                                {inList ? <Check size={14} aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}
+                                            </button>
+                                        </div>
+                                        <div className="item-content">
+                                            <div className="item-details">
+                                                <h3 className="item-title" title={title}>{title}</h3>
+                                                <div className="item-meta mono-num">
+                                                    <span>{year || 'N/A'}</span>
+                                                    <span> · {item.media_type === 'tv' ? 'Series' : 'Movie'}</span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </article>
+                                );
+                            })}
+                    </div>
+                </>
+            )}
         </section>
     );
 });

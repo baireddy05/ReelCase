@@ -1,13 +1,20 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import { Trash2, X } from 'lucide-react';
 import { getPosterUrl, handleImageError, getYear } from '../../services/tmdb';
+import { useModalLock } from '../../utils/modalLock';
 
 const ConfirmModal = ({ show, item, type, onConfirm, onCancel }) => {
+    const titleId = useId();
+    const descId = useId();
+    const cancelBtnRef = useRef(null);
+
+    useModalLock(Boolean(show && item));
+
     useEffect(() => {
+        if (!show) return undefined;
+        cancelBtnRef.current?.focus();
         const handleKeyDown = (e) => {
-            if (e.key === 'Escape' && show) {
-                onCancel();
-            }
+            if (e.key === 'Escape') onCancel();
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
@@ -16,77 +23,70 @@ const ConfirmModal = ({ show, item, type, onConfirm, onCancel }) => {
     if (!show || !item) return null;
 
     const itemTitle = item.title || item.name || 'this title';
-    const typeLabel = type === 'movie' ? 'movie' : 'series';
+    const typeLabel = type === 'movie' ? 'Movie' : 'Series';
     const year = getYear(item);
 
     const handleBackdropClick = (e) => {
-        if (e.target === e.currentTarget) {
-            onCancel();
-        }
+        if (e.target === e.currentTarget) onCancel();
     };
 
     return (
-        <div 
-            id="confirmModalOverlay" 
-            className={`modal-overlay ${show ? 'show' : ''}`}
+        <div
+            id="confirmModalOverlay"
+            className="modal-overlay show"
             onClick={handleBackdropClick}
             role="alertdialog"
             aria-modal="true"
+            aria-labelledby={titleId}
+            aria-describedby={descId}
         >
-            <div className="modal-content confirm-modal-box">
-                <button className="confirm-close-btn" onClick={onCancel} aria-label="Close">
-                    <X size={18} />
+            <div className="confirm-modal-box">
+                <button
+                    type="button"
+                    className="confirm-close-btn"
+                    onClick={onCancel}
+                    aria-label="Close confirmation dialog"
+                >
+                    <X size={17} aria-hidden="true" />
                 </button>
-                
-                <div className="confirm-icon-wrapper">
-                    <div className="confirm-icon-pulse"></div>
-                    <div className="confirm-icon-circle">
-                        <Trash2 size={26} className="confirm-icon" />
-                    </div>
-                </div>
 
-                <h2>Remove from Reelcase?</h2>
+                <h2 id={titleId}>Remove from Reelcase?</h2>
 
-                {/* Preview Card */}
                 <div className="confirm-preview-card">
-                    <img 
-                        src={getPosterUrl(item, 'w200')} 
-                        alt="" 
-                        onError={handleImageError} 
+                    <img
+                        src={getPosterUrl(item, 'w200')}
+                        alt=""
+                        onError={handleImageError}
                         className="confirm-preview-poster"
                     />
                     <div className="confirm-preview-meta">
                         <span className="confirm-preview-title">{itemTitle}</span>
-                        <span className="confirm-preview-sub">
-                            {year ? `${year} &bull; ` : ''}{typeLabel.toUpperCase()}
+                        <span className="confirm-preview-sub mono-num">
+                            {year ? `${year} · ` : ''}{typeLabel}
                         </span>
                     </div>
                 </div>
-                
-                <p className="confirm-message">
-                    Are you sure you want to remove <span className="confirm-item-name">"{itemTitle}"</span> from your {typeLabel} collection?
-                </p>
-                
-                <p className="confirm-submessage">
-                    All watch progress, episode tracking, and status for this title will be deleted.
+
+                <p id={descId} className="confirm-message">
+                    Removing <strong>&ldquo;{itemTitle}&rdquo;</strong> deletes its saved status and episode progress from your library.
                 </p>
 
-                <div className="modal-actions">
-                    <button 
-                        className="modal-btn cancel" 
+                <div className="confirm-actions">
+                    <button
+                        ref={cancelBtnRef}
+                        className="btn btn--secondary"
                         onClick={onCancel}
                         type="button"
                     >
-                        Cancel
+                        Keep title
                     </button>
-                    <button 
-                        className="modal-btn confirm danger" 
+                    <button
+                        className="btn btn--danger"
                         onClick={onConfirm}
                         type="button"
-                        autoFocus
                     >
-                        <Trash2 size={16} style={{ display: 'inline', verticalAlign: 'text-bottom', marginRight: '6px' }} />
-                        Yes, Remove
+                        <Trash2 size={15} aria-hidden="true" />
+                        <span>Remove</span>
                     </button>
                 </div>
             </div>

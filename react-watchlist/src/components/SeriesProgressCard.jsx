@@ -1,65 +1,97 @@
-import React, { useState, useEffect, useMemo, useCallback, memo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, useId, memo } from 'react';
 import { tmdb, getPosterUrl, handleImageError, getYear } from '../services/tmdb';
 import { useWatchlist } from '../contexts/WatchlistContext';
 import { calculateSeriesProgress } from '../utils/seriesProgress';
-import { Plus, Minus, Check, Trash2, Sliders, CheckCircle2, Heart, Clock, Play } from 'lucide-react';
+import { Plus, Minus, Check, Trash2, SlidersHorizontal, CheckCircle2, Heart, Clock, Play } from 'lucide-react';
+
+// Prevent infinite refetch loops for TBA shows that genuinely have 0 episodes on TMDb
+const attemptedMetadataIds = new Set();
 
 const SeriesProgressCard = memo(({ item, onClick }) => {
     const { incrementEpisode, decrementEpisode, updateSeriesProgress, requestDelete, toggleFavorite } = useWatchlist();
     const [isEditing, setIsEditing] = useState(false);
     const [selectedSeason, setSelectedSeason] = useState(item.currentSeason || 1);
     const [selectedEpisode, setSelectedEpisode] = useState(item.currentEpisode ?? 0);
+    const hoverTimerRef = useRef(null);
+    const seasonSelectId = useId();
+    const episodeSelectId = useId();
+
+    useEffect(() => () => clearTimeout(hoverTimerRef.current), []);
 
     const handleMouseEnter = () => {
+        clearTimeout(hoverTimerRef.current);
         if (item?.id) {
-            tmdb.getDetails(item.id, 'series');
+            hoverTimerRef.current = setTimeout(() => {
+                tmdb.getDetails(item.id, 'series');
+            }, 100);
         }
     };
 
-    // Auto-fetch missing TMDb metadata for legacy series items without violating hook rules
+    const handleMouseLeave = () => {
+        clearTimeout(hoverTimerRef.current);
+    };
+
+    // One-time backfill for legacy series missing episode totals, runtime, or backdrop
     const itemId = item.id;
-    const hasMetadata = Boolean(item.total_episodes && item.seasons_detail?.length);
+    const hasMetadata = Boolean(item.total_episodes && item.seasons_detail?.length && item.backdrop_path);
 
     useEffect(() => {
-        if (!hasMetadata) {
-            let active = true;
-            tmdb.getDetails(itemId, 'series').then(data => {
-                if (!active || !data) return;
-                const regularSeasons = data.seasons 
-                    ? data.seasons.filter(s => s.season_number > 0).map(s => ({
+        if (hasMetadata || attemptedMetadataIds.has(String(itemId))) return undefined;
+        attemptedMetadataIds.add(String(itemId));
+        let active = true;
+
+        tmdb.getDetails(itemId, 'series').then((data) => {
+            if (!active || !data) return;
+            const regularSeasons = Array.isArray(data.seasons)
+                ? data.seasons
+                    .filter(s => s.season_number > 0)
+                    .map(s => ({
                         season_number: s.season_number,
-                        episode_count: s.episode_count || 0,
+                        episode_count: Number(s.episode_count) || 0,
                         name: s.name || `Season ${s.season_number}`
                     }))
-                    : [];
-                const totalSeasons = data.number_of_seasons || regularSeasons.length || 1;
-                const totalEpisodes = data.number_of_episodes || regularSeasons.reduce((acc, s) => acc + (s.episode_count || 0), 0) || 0;
+                : [];
+            const totalSeasons = Number(data.number_of_seasons) || regularSeasons.length || 1;
+            const totalEpisodes = Number(data.number_of_episodes)
+                || regularSeasons.reduce((acc, s) => acc + s.episode_count, 0)
+                || 0;
+            const epRuntime = Array.isArray(data.episode_run_time) && data.episode_run_time.length > 0
+                ? data.episode_run_time.filter(n => Number(n) > 0)
+                : (Number(data.last_episode_to_air?.runtime) > 0 ? [Number(data.last_episode_to_air.runtime)] : undefined);
 
-                updateSeriesProgress(itemId, {
-                    total_seasons: totalSeasons,
-                    total_episodes: totalEpisodes,
-                    seasons_detail: regularSeasons
-                });
-            });
-            return () => { active = false; };
-        }
+            const updates = {
+                total_seasons: totalSeasons,
+                total_episodes: totalEpisodes,
+                seasons_detail: regularSeasons
+            };
+            if (epRuntime) updates.episode_run_time = epRuntime;
+            if (data.backdrop_path) updates.backdrop_path = data.backdrop_path;
+            if (Number(data.vote_average) > 0) updates.vote_average = Number(data.vote_average);
+
+            updateSeriesProgress(itemId, updates);
+        });
+
+        return () => { active = false; };
     }, [itemId, hasMetadata, updateSeriesProgress]);
 
     useEffect(() => {
-        setSelectedSeason(item.currentSeason || 1);
-        setSelectedEpisode(item.currentEpisode ?? 0);
-    }, [item.currentSeason, item.currentEpisode]);
+        if (!isEditing) {
+            setSelectedSeason(item.currentSeason || 1);
+            setSelectedEpisode(item.currentEpisode ?? 0);
+        }
+    }, [item.currentSeason, item.currentEpisode, isEditing]);
 
     const progress = useMemo(() => calculateSeriesProgress(item), [item]);
-    const seasonsDetail = item.seasons_detail || [];
-    
-    // Find current season info
-    const currentSeasonObj = seasonsDetail.find(s => s.season_number === (item.currentSeason || 1));
-    const currentSeasonEpCount = currentSeasonObj?.episode_count || progress.seasonEpisodeCount || 10;
+    const seasonsDetail = Array.isArray(item.seasons_detail) ? item.seasons_detail : [];
 
-    // Selected season info for edit mode
+    const currentSeasonObj = seasonsDetail.find(s => s.season_number === (item.currentSeason || 1));
+    const currentSeasonEpCount = Number(currentSeasonObj?.episode_count) || progress.seasonEpisodeCount || 0;
+
     const selectedSeasonObj = seasonsDetail.find(s => s.season_number === Number(selectedSeason));
-    const selectedSeasonMaxEpisodes = selectedSeasonObj?.episode_count || 30;
+    const selectedSeasonMaxEpisodes = Math.max(
+        Number(selectedSeasonObj?.episode_count) || 30,
+        Number(selectedEpisode) || 0
+    );
 
     const handleQuickIncrement = useCallback((e) => {
         e.stopPropagation();
@@ -75,11 +107,16 @@ const SeriesProgressCard = memo(({ item, onClick }) => {
         e.stopPropagation();
         const seasonNum = Number(selectedSeason);
         const epNum = Number(selectedEpisode);
+        const lastSeason = seasonsDetail.length > 0 ? seasonsDetail[seasonsDetail.length - 1] : null;
+        const lastSeasonNum = lastSeason ? lastSeason.season_number : progress.totalSeasons;
+        const targetEpMax = Number(selectedSeasonObj?.episode_count) || 0;
+        const isAllDone = seasonNum === lastSeasonNum && targetEpMax > 0 && epNum >= targetEpMax;
+
         updateSeriesProgress(item.id, {
             currentSeason: seasonNum,
             currentEpisode: epNum,
-            status: epNum > 0 ? 'watching' : 'plan_to_watch',
-            watched: false
+            status: isAllDone ? 'completed' : (epNum > 0 ? 'watching' : 'plan_to_watch'),
+            watched: isAllDone
         });
         setIsEditing(false);
     };
@@ -88,7 +125,7 @@ const SeriesProgressCard = memo(({ item, onClick }) => {
         e.stopPropagation();
         const lastSeason = seasonsDetail.length > 0 ? seasonsDetail[seasonsDetail.length - 1] : null;
         const lastSeasonNum = lastSeason ? lastSeason.season_number : progress.totalSeasons;
-        const lastEpCount = lastSeason ? (lastSeason.episode_count || 1) : progress.totalCount;
+        const lastEpCount = lastSeason ? (Number(lastSeason.episode_count) || 1) : (progress.totalCount || 1);
         updateSeriesProgress(item.id, {
             currentSeason: lastSeasonNum,
             currentEpisode: lastEpCount,
@@ -107,50 +144,76 @@ const SeriesProgressCard = memo(({ item, onClick }) => {
         toggleFavorite(item.id, 'series');
     };
 
+    const title = item.title || 'Untitled';
+    const year = getYear(item);
+
     return (
-        <div className={`watching-card ${item.favorite ? 'is-favorite' : ''}`} onMouseEnter={handleMouseEnter}>
-            <div className="watching-poster-wrapper" onClick={() => onClick(item, 'series')}>
-                <img 
-                    src={getPosterUrl(item, 'w500')} 
-                    alt={item.title || ''} 
-                    loading="lazy" 
-                    decoding="async"
-                    className="watching-poster"
-                    onError={handleImageError}
-                />
-                <button 
-                    type="button" 
+        <article
+            className={`watching-card ${item.favorite ? 'is-favorite' : ''}`}
+            onMouseEnter={handleMouseEnter}
+            onMouseLeave={handleMouseLeave}
+        >
+            <div className="watching-poster-wrapper">
+                <button
+                    type="button"
+                    className="watching-poster-btn"
+                    onClick={() => onClick(item, 'series')}
+                    aria-label={`Open details for ${title}`}
+                >
+                    <img
+                        src={getPosterUrl(item, 'w500')}
+                        alt={title}
+                        loading="lazy"
+                        decoding="async"
+                        className="watching-poster"
+                        onError={handleImageError}
+                    />
+                </button>
+                <button
+                    type="button"
                     className={`poster-fav-btn ${item.favorite ? 'active' : ''}`}
                     onClick={handleToggleFav}
-                    title={item.favorite ? "Favorited" : "Add to favorites"}
-                    aria-label="Toggle favorite"
+                    title={item.favorite ? 'Remove from favorites' : 'Add to favorites'}
+                    aria-label={item.favorite ? `Remove ${title} from favorites` : `Add ${title} to favorites`}
+                    aria-pressed={Boolean(item.favorite)}
                 >
-                    <Heart size={15} fill={item.favorite ? "currentColor" : "none"} />
+                    <Heart size={14} fill={item.favorite ? 'currentColor' : 'none'} aria-hidden="true" />
                 </button>
             </div>
 
             <div className="watching-details">
                 <div className="watching-header">
                     <div className="watching-title-block">
-                        <h3 className="watching-title" onClick={() => onClick(item, 'series')} title={item.title}>
-                            {item.title}
+                        <h3 className="watching-title" title={title}>
+                            <button
+                                type="button"
+                                className="watching-title-btn"
+                                onClick={() => onClick(item, 'series')}
+                            >
+                                {title}
+                            </button>
                         </h3>
-                        <div className="watching-meta">
-                            <span>{getYear(item) || 'Series'}</span>
-                            <span> &bull; </span>
-                            <span>{progress.totalSeasons} {progress.totalSeasons === 1 ? 'Season' : 'Seasons'}</span>
-                            <span> &bull; </span>
-                            <span>{progress.totalCount} Eps Total</span>
+                        <div className="watching-meta mono-num">
+                            <span>{year || 'Series'}</span>
+                            <span> · {progress.totalSeasons} {progress.totalSeasons === 1 ? 'season' : 'seasons'}</span>
+                            {progress.hasKnownTotal && (
+                                <span> · {progress.totalCount} {progress.totalCount === 1 ? 'ep' : 'eps'}</span>
+                            )}
                         </div>
                     </div>
-                    
-                    <button 
+
+                    <button
+                        type="button"
                         className={`watching-edit-btn ${isEditing ? 'active' : ''}`}
-                        title="Set specific season & episode"
-                        onClick={(e) => { e.stopPropagation(); setIsEditing(!isEditing); }}
+                        title="Set season and episode"
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            setIsEditing((prev) => !prev);
+                        }}
                         aria-label="Edit progress manually"
+                        aria-expanded={isEditing}
                     >
-                        <Sliders size={15} />
+                        <SlidersHorizontal size={15} aria-hidden="true" />
                     </button>
                 </div>
 
@@ -158,9 +221,10 @@ const SeriesProgressCard = memo(({ item, onClick }) => {
                     <div className="watching-edit-panel" onClick={(e) => e.stopPropagation()}>
                         <div className="edit-controls-row">
                             <div className="edit-control-group">
-                                <label>Season</label>
-                                <select 
-                                    value={selectedSeason} 
+                                <label htmlFor={seasonSelectId}>Season</label>
+                                <select
+                                    id={seasonSelectId}
+                                    value={selectedSeason}
                                     onChange={(e) => {
                                         setSelectedSeason(Number(e.target.value));
                                         setSelectedEpisode(1);
@@ -174,7 +238,7 @@ const SeriesProgressCard = memo(({ item, onClick }) => {
                                             </option>
                                         ))
                                     ) : (
-                                        Array.from({ length: progress.totalSeasons || 1 }, (_, i) => i + 1).map(s => (
+                                        Array.from({ length: progress.totalSeasons }, (_, i) => i + 1).map(s => (
                                             <option key={s} value={s}>Season {s}</option>
                                         ))
                                     )}
@@ -182,14 +246,15 @@ const SeriesProgressCard = memo(({ item, onClick }) => {
                             </div>
 
                             <div className="edit-control-group">
-                                <label>Watched Episode</label>
-                                <select 
-                                    value={selectedEpisode} 
+                                <label htmlFor={episodeSelectId}>Episode</label>
+                                <select
+                                    id={episodeSelectId}
+                                    value={selectedEpisode}
                                     onChange={(e) => setSelectedEpisode(Number(e.target.value))}
                                     className="edit-select"
                                 >
                                     <option value={0}>0 (Not started)</option>
-                                    {Array.from({ length: selectedSeasonMaxEpisodes || 30 }, (_, i) => i + 1).map(ep => (
+                                    {Array.from({ length: selectedSeasonMaxEpisodes }, (_, i) => i + 1).map(ep => (
                                         <option key={ep} value={ep}>Ep {ep}</option>
                                     ))}
                                 </select>
@@ -197,100 +262,102 @@ const SeriesProgressCard = memo(({ item, onClick }) => {
                         </div>
 
                         <div className="edit-actions-row">
-                            <button className="edit-save-btn" onClick={handleSaveManualProgress}>
-                                <Check size={14} /> Update
-                            </button>
-                            <button className="edit-cancel-btn" onClick={() => setIsEditing(false)}>
+                            <button type="button" className="btn btn--secondary btn--sm" onClick={() => setIsEditing(false)}>
                                 Cancel
+                            </button>
+                            <button type="button" className="btn btn--primary btn--sm" onClick={handleSaveManualProgress}>
+                                <Check size={14} aria-hidden="true" /> Update
                             </button>
                         </div>
                     </div>
                 ) : (
                     <>
                         <div className="watching-progress-badge-row">
-                            <div className="watching-current-badge">
-                                <span className="badge-highlight">S{item.currentSeason || 1} &bull; Ep {item.currentEpisode || 0}</span>
+                            <div className="watching-current-badge mono-num">
+                                <span className="badge-highlight">S{item.currentSeason || 1} · E{item.currentEpisode || 0}</span>
                                 {currentSeasonEpCount > 0 && (
-                                    <span className="badge-subtle">of {currentSeasonEpCount} in Season {item.currentSeason || 1}</span>
+                                    <span className="badge-subtle">of {currentSeasonEpCount}</span>
                                 )}
                             </div>
-                            <div className="watching-stats">
-                                <strong>{progress.watchedCount}</strong>/{progress.totalCount}
-                                <span className="watching-percent"> ({progress.percentage}%)</span>
-                            </div>
+                            {progress.hasKnownTotal && (
+                                <div className="watching-stats mono-num">
+                                    <strong>{progress.watchedCount}</strong>/{progress.totalCount}
+                                    <span className="watching-percent"> · {progress.percentage}%</span>
+                                </div>
+                            )}
                         </div>
 
-                        <div className="watching-progress-bar-bg" title={`${progress.percentage}% completed`}>
-                            <div 
-                                className="watching-progress-bar-fill"
+                        <div className="progress-track" title={progress.hasKnownTotal ? `${progress.percentage}% completed` : 'Episode count loading'}>
+                            <div
+                                className="progress-fill"
                                 style={{ width: `${progress.percentage}%` }}
                             />
                         </div>
 
                         <div className="watching-next-up-strip">
-                            <div className="next-up-indicator">
-                                <Play size={11} className="next-up-icon" />
-                                <span>{progress.nextEpisode}</span>
-                            </div>
+                            <span className="next-up-indicator mono-num">
+                                <Play size={11} aria-hidden="true" />
+                                {progress.nextEpisode}
+                            </span>
                             {progress.remainingCount > 0 && (
-                                <div className="remaining-indicator">
-                                    <Clock size={11} />
-                                    <span>{progress.remainingCount} left (~{progress.remainingHours}h)</span>
-                                </div>
+                                <span className="remaining-indicator mono-num">
+                                    <Clock size={11} aria-hidden="true" />
+                                    {progress.remainingCount} left (~{progress.remainingHours}h)
+                                </span>
                             )}
                         </div>
 
                         <div className="watching-actions-toolbar">
                             <div className="episode-stepper">
-                                <button 
+                                <button
                                     type="button"
-                                    className="stepper-btn minus" 
+                                    className="stepper-btn minus"
                                     onClick={handleQuickDecrement}
-                                    disabled={!item.currentEpisode || item.currentEpisode <= 0}
-                                    title="Rewind 1 episode"
-                                    aria-label="Previous episode"
+                                    disabled={!item.currentEpisode && (item.currentSeason || 1) <= 1}
+                                    title="Previous episode"
+                                    aria-label={`Decrement episode for ${title}`}
                                 >
-                                    <Minus size={15} />
+                                    <Minus size={14} aria-hidden="true" />
                                 </button>
-                                <span className="stepper-label">
+                                <span className="stepper-label mono-num">
                                     Ep {item.currentEpisode || 0}
                                 </span>
-                                <button 
+                                <button
                                     type="button"
-                                    className="stepper-btn plus" 
+                                    className="stepper-btn plus"
                                     onClick={handleQuickIncrement}
-                                    title="Watch Next Episode (+1)"
-                                    aria-label="Next episode"
+                                    title="Mark next episode watched"
+                                    aria-label={`Mark next episode watched for ${title}`}
                                 >
-                                    <Plus size={15} />
+                                    <Plus size={14} aria-hidden="true" />
                                 </button>
                             </div>
 
                             <div className="watching-secondary-actions">
-                                <button 
+                                <button
                                     type="button"
                                     className="action-icon-btn completed-btn"
                                     onClick={handleMarkCompleted}
-                                    title="Mark entire series as completed"
-                                    aria-label="Mark complete"
+                                    title="Mark series completed"
+                                    aria-label={`Mark ${title} completed`}
                                 >
-                                    <CheckCircle2 size={17} />
+                                    <CheckCircle2 size={17} aria-hidden="true" />
                                 </button>
-                                <button 
+                                <button
                                     type="button"
                                     className="action-icon-btn delete-btn"
                                     onClick={handleRemove}
-                                    title="Remove from watchlist"
-                                    aria-label="Remove series"
+                                    title="Remove from library"
+                                    aria-label={`Remove ${title} from library`}
                                 >
-                                    <Trash2 size={17} />
+                                    <Trash2 size={16} aria-hidden="true" />
                                 </button>
                             </div>
                         </div>
                     </>
                 )}
             </div>
-        </div>
+        </article>
     );
 });
 

@@ -1,35 +1,50 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, useId } from 'react';
 import { tmdb, getPosterUrl, handleImageError, getYear } from '../../services/tmdb';
 import { useWatchlist } from '../../contexts/WatchlistContext';
 import { calculateSeriesProgress } from '../../utils/seriesProgress';
 import { useAuth } from '../../contexts/AuthContext';
+import { useModalLock } from '../../utils/modalLock';
 import { notify } from '../../utils/notifications';
-import { 
-    Check, 
-    Plus, 
-    Minus, 
-    CheckCircle2, 
-    Tv, 
-    Trash2, 
-    Play, 
-    ChevronLeft, 
-    ChevronRight, 
-    Heart, 
-    Share2, 
-    X, 
-    Star, 
-    Eye,
-    BookmarkCheck
+import {
+    Check,
+    Plus,
+    Minus,
+    CheckCircle2,
+    Tv,
+    Trash2,
+    Play,
+    ChevronLeft,
+    ChevronRight,
+    Heart,
+    Share2,
+    X,
+    Star,
+    Eye
 } from 'lucide-react';
 
-const DetailModal = ({ show, data, type: propType, onClose }) => {
-    const { 
-        watchlist, 
-        addToWatchlist, 
-        updateSeriesProgress, 
-        requestDelete, 
-        toggleFavorite, 
-        toggleWatched 
+const getInitials = (name) => {
+    const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return '?';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+};
+
+const findTrailer = (videoList) => {
+    if (!Array.isArray(videoList)) return null;
+    const vid = videoList.find(v => v.site === 'YouTube' && v.type === 'Trailer')
+        || videoList.find(v => v.site === 'YouTube' && v.type === 'Teaser')
+        || videoList.find(v => v.site === 'YouTube');
+    return vid ? vid.key : null;
+};
+
+const DetailModal = ({ show, data, type: propType, onClose, onRequireAuth }) => {
+    const {
+        watchlist,
+        addToWatchlist,
+        updateSeriesProgress,
+        requestDelete,
+        toggleFavorite,
+        toggleWatched
     } = useWatchlist();
     const { user } = useAuth();
 
@@ -42,13 +57,23 @@ const DetailModal = ({ show, data, type: propType, onClose }) => {
     const castDrag = useRef({ down: false, startX: 0, startScroll: 0, moved: false });
     const [castCanLeft, setCastCanLeft] = useState(false);
     const [castCanRight, setCastCanRight] = useState(false);
+    const titleId = useId();
+    const seasonSelectId = useId();
+    const episodeSelectId = useId();
+
+    useModalLock(Boolean(show && data));
 
     const isMovie = useMemo(() => {
         if (propType) return propType === 'movie';
         if (!data) return true;
         if (data.media_type === 'tv' || data.media_type === 'series') return false;
         if (data.media_type === 'movie') return true;
-        if (data.total_seasons !== undefined || data.number_of_seasons !== undefined || data.seasons !== undefined || data.first_air_date !== undefined) {
+        if (
+            data.total_seasons !== undefined
+            || data.number_of_seasons !== undefined
+            || data.seasons !== undefined
+            || data.first_air_date !== undefined
+        ) {
             return false;
         }
         if (data.name && !data.title) return false;
@@ -60,119 +85,107 @@ const DetailModal = ({ show, data, type: propType, onClose }) => {
 
     const watchlistItem = useMemo(() => {
         if (!user || !data) return null;
-        return watchlist[listType]?.find(item => item.id === data.id) || null;
+        return watchlist[listType]?.find(item => String(item.id) === String(data.id)) || null;
     }, [user, data, watchlist, listType]);
 
     const isInWatchlist = Boolean(watchlistItem);
     const isFavorite = Boolean(watchlistItem?.favorite);
 
-    // Regular seasons for TV
     const regularSeasons = useMemo(() => {
         if (isMovie) return [];
-        if (data?.seasons && Array.isArray(data.seasons)) {
+        if (Array.isArray(data?.seasons) && data.seasons.length > 0) {
             return data.seasons
                 .filter(s => s.season_number > 0)
                 .map(s => ({
                     season_number: s.season_number,
-                    episode_count: s.episode_count || 0,
+                    episode_count: Number(s.episode_count) || 0,
                     name: s.name || `Season ${s.season_number}`
                 }));
         }
-        if (data?.seasons_detail && Array.isArray(data.seasons_detail)) {
+        if (Array.isArray(data?.seasons_detail)) {
             return data.seasons_detail;
         }
         return [];
     }, [data?.seasons, data?.seasons_detail, isMovie]);
 
-    const totalSeasons = data?.number_of_seasons || data?.total_seasons || regularSeasons.length || 1;
-    const totalEpisodes = data?.number_of_episodes || data?.total_episodes || regularSeasons.reduce((acc, s) => acc + (s.episode_count || 0), 0) || 0;
+    const totalSeasons = Math.max(
+        1,
+        Number(data?.number_of_seasons) || Number(data?.total_seasons) || regularSeasons.length || 1
+    );
+    const totalEpisodes = Number(data?.number_of_episodes)
+        || Number(data?.total_episodes)
+        || regularSeasons.reduce((acc, s) => acc + (Number(s.episode_count) || 0), 0)
+        || 0;
 
-    // Body scroll lock
-    useEffect(() => {
-        if (show) {
-            document.body.classList.add('modal-open');
-        } else {
-            document.body.classList.remove('modal-open');
-            setIsPlayingTrailer(false);
-        }
-        return () => {
-            document.body.classList.remove('modal-open');
-        };
-    }, [show]);
-
-    // Sync season & episode state
     const dataId = data?.id;
     const itemSeason = watchlistItem?.currentSeason;
     const itemEpisode = watchlistItem?.currentEpisode;
-    const inList = Boolean(watchlistItem);
 
+    // Reset trailer & scroll only when switching to a different title or closing
+    useEffect(() => {
+        setIsPlayingTrailer(false);
+        if (castRef.current) castRef.current.scrollLeft = 0;
+    }, [show, dataId]);
+
+    // Sync season & episode state
     useEffect(() => {
         if (!dataId || isMovie) return;
-        if (inList) {
-            setSelectedSeason(itemSeason || 1);
-            setSelectedEpisode(itemEpisode !== undefined ? itemEpisode : 0);
+        if (isInWatchlist) {
+            setSelectedSeason(Number(itemSeason) || 1);
+            setSelectedEpisode(itemEpisode !== undefined ? Number(itemEpisode) : 0);
         } else {
             setSelectedSeason(1);
             setSelectedEpisode(0);
         }
-    }, [dataId, itemSeason, itemEpisode, isMovie, inList]);
+    }, [dataId, itemSeason, itemEpisode, isMovie, isInWatchlist]);
 
-    // Top-billed cast + trailer extraction
+    // Extract or fetch credits + trailer without killing active trailer playback
+    const creditsCast = data?.credits?.cast;
+    const videoResults = data?.videos?.results;
+
     useEffect(() => {
-        if (!show || !dataId) return;
+        if (!show || !dataId) return undefined;
         let cancelled = false;
-        setIsPlayingTrailer(false);
 
-        // If credits were already appended to data
-        if (data.credits?.cast) {
-            setCast(data.credits.cast.slice(0, 10));
+        if (Array.isArray(creditsCast)) {
+            setCast(creditsCast.slice(0, 12));
         } else {
             setCast([]);
             tmdb.getCredits(dataId, type).then(res => {
-                if (!cancelled && res?.cast) setCast(res.cast.slice(0, 10));
+                if (!cancelled && Array.isArray(res?.cast)) {
+                    setCast(res.cast.slice(0, 12));
+                }
             });
         }
 
-        // If videos were already appended to data
-        const findTrailer = (videoList) => {
-            if (!videoList || !Array.isArray(videoList)) return null;
-            const vid = videoList.find(v => v.site === 'YouTube' && v.type === 'Trailer')
-                || videoList.find(v => v.site === 'YouTube' && v.type === 'Teaser')
-                || videoList.find(v => v.site === 'YouTube');
-            return vid ? vid.key : null;
-        };
-
-        if (data.videos?.results) {
-            setTrailerKey(findTrailer(data.videos.results));
+        if (Array.isArray(videoResults)) {
+            setTrailerKey(findTrailer(videoResults));
         } else {
             setTrailerKey(null);
             tmdb.getVideos(dataId, type).then(res => {
-                if (!cancelled && res?.results) {
+                if (!cancelled && Array.isArray(res?.results)) {
                     setTrailerKey(findTrailer(res.results));
                 }
             });
         }
 
         return () => { cancelled = true; };
-    }, [show, dataId, type, data]);
+    }, [show, dataId, type, creditsCast, videoResults]);
 
-    // Esc closes modal
+    // Esc closes trailer first, then modal
     useEffect(() => {
-        if (!show) return;
-        const onKey = (e) => { 
+        if (!show) return undefined;
+        const onKey = (e) => {
             if (e.key === 'Escape') {
-                if (isPlayingTrailer) {
-                    setIsPlayingTrailer(false);
-                } else {
-                    onClose();
-                }
+                if (isPlayingTrailer) setIsPlayingTrailer(false);
+                else onClose();
             }
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
     }, [show, isPlayingTrailer, onClose]);
 
-    // Cast carousel scroll & drag
+    // Cast carousel scroll & resize tracking
     const updateCastArrows = useCallback(() => {
         const el = castRef.current;
         if (!el) return;
@@ -180,9 +193,11 @@ const DetailModal = ({ show, data, type: propType, onClose }) => {
         setCastCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
     }, []);
 
-    useEffect(() => { 
-        updateCastArrows(); 
-    }, [cast, updateCastArrows]);
+    useEffect(() => {
+        updateCastArrows();
+        window.addEventListener('resize', updateCastArrows);
+        return () => window.removeEventListener('resize', updateCastArrows);
+    }, [cast, show, updateCastArrows]);
 
     const onCastWheel = useCallback((e) => {
         const el = castRef.current;
@@ -213,71 +228,78 @@ const DetailModal = ({ show, data, type: propType, onClose }) => {
     };
 
     const endCastDrag = () => { castDrag.current.down = false; };
-    
+
     const onCastClick = (e) => {
-        if (castDrag.current.moved) { 
-            e.preventDefault(); 
-            castDrag.current.moved = false; 
+        if (castDrag.current.moved) {
+            e.preventDefault();
+            castDrag.current.moved = false;
         }
     };
 
     const scrollCastBy = useCallback((dir) => {
         const el = castRef.current;
         if (!el) return;
-        el.scrollBy({ left: dir * Math.max(el.clientWidth * 0.75, 200), behavior: 'smooth' });
+        el.scrollBy({ left: dir * Math.max(el.clientWidth * 0.75, 220), behavior: 'smooth' });
     }, []);
 
     if (!show || !data) return null;
 
-    // Director or Creator extraction
     const directors = isMovie
         ? data.credits?.crew?.filter(c => c.job === 'Director').map(c => c.name).slice(0, 2).join(', ')
-        : data.created_by?.map(c => c.name).slice(0, 2).join(', ') || data.credits?.crew?.filter(c => c.job === 'Executive Producer' || c.job === 'Creator').map(c => c.name).slice(0, 2).join(', ');
+        : data.created_by?.map(c => c.name).slice(0, 2).join(', ')
+            || data.credits?.crew?.filter(c => c.job === 'Executive Producer' || c.job === 'Creator').map(c => c.name).slice(0, 2).join(', ');
 
-    // Watch providers calculation (prioritize India, then US)
     const watchResults = data['watch/providers']?.results || {};
-    const regionCode = watchResults['IN'] ? 'IN' : 'US';
-    const regionLabel = regionCode === 'IN' ? 'India' : 'U.S. (International)';
-    const providersRaw = watchResults[regionCode];
-    
-    const dedupe = (list) => list
+    const regionCode = watchResults.IN ? 'IN' : (watchResults.US ? 'US' : Object.keys(watchResults)[0]);
+    const regionLabel = regionCode === 'IN' ? 'India' : (regionCode === 'US' ? 'United States' : (regionCode || 'Global'));
+    const providersRaw = regionCode ? watchResults[regionCode] : null;
+
+    const dedupe = (list) => (list
         ? [...new Map(list.map(p => [p.provider_name.replace(/\s+(Standard|Basic|Premium).*/i, '').trim(), p])).values()]
-        : [];
-        
+        : []);
+
     const flatrate = dedupe(providersRaw?.flatrate);
     const rent = dedupe(providersRaw?.rent);
     const buy = dedupe(providersRaw?.buy);
     const providerGroups = [
         flatrate.length > 0 ? { label: 'Stream', items: flatrate } : null,
         rent.length > 0 ? { label: 'Rent', items: rent } : null,
-        buy.length > 0 ? { label: 'Buy', items: buy } : null,
+        buy.length > 0 ? { label: 'Buy', items: buy } : null
     ].filter(Boolean);
-    const watchLink = providersRaw?.link;
+    const rawWatchLink = providersRaw?.link || '';
+    const watchLink = rawWatchLink.startsWith('https://') ? rawWatchLink : '';
     const imdbId = data.external_ids?.imdb_id;
 
-    // Live progress calculation for Series
     const liveSeriesItem = {
         total_seasons: totalSeasons,
         total_episodes: totalEpisodes,
         seasons_detail: regularSeasons,
         currentSeason: selectedSeason,
-        currentEpisode: selectedEpisode
+        currentEpisode: selectedEpisode,
+        episode_run_time: data.episode_run_time,
+        last_episode_to_air: data.last_episode_to_air
     };
     const progress = !isMovie ? calculateSeriesProgress(liveSeriesItem) : null;
     const curSeasonObj = regularSeasons.find(s => s.season_number === selectedSeason);
-    const curSeasonMaxEp = curSeasonObj?.episode_count || (regularSeasons.length > 0 ? 0 : Math.ceil(totalEpisodes / totalSeasons));
+    const curSeasonMaxEp = Number(curSeasonObj?.episode_count)
+        || (regularSeasons.length === 0 && totalEpisodes > 0 ? Math.ceil(totalEpisodes / totalSeasons) : 0);
 
     const handleBackdropClick = (e) => {
-        if (e.target === e.currentTarget) {
-            onClose();
-        }
+        if (e.target === e.currentTarget) onClose();
+    };
+
+    const requireSignIn = () => {
+        if (user) return false;
+        notify('Sign in to save titles to your Reelcase', 'info');
+        onRequireAuth?.();
+        return true;
     };
 
     const handleSeasonChange = (newSeason) => {
         const sNum = Number(newSeason);
         setSelectedSeason(sNum);
         const targetSeasonObj = regularSeasons.find(s => s.season_number === sNum);
-        const maxEpInSeason = targetSeasonObj?.episode_count || 30;
+        const maxEpInSeason = Number(targetSeasonObj?.episode_count) || 30;
         const newEp = selectedEpisode > maxEpInSeason ? maxEpInSeason : selectedEpisode;
         setSelectedEpisode(newEp);
 
@@ -298,7 +320,7 @@ const DetailModal = ({ show, data, type: propType, onClose }) => {
         if (isInWatchlist) {
             const lastSeason = regularSeasons.length > 0 ? regularSeasons[regularSeasons.length - 1] : null;
             const lastSeasonNum = lastSeason ? lastSeason.season_number : totalSeasons;
-            const isAllDone = selectedSeason === lastSeasonNum && epNum >= curSeasonMaxEp && curSeasonMaxEp > 0;
+            const isAllDone = selectedSeason === lastSeasonNum && curSeasonMaxEp > 0 && epNum >= curSeasonMaxEp;
 
             updateSeriesProgress(data.id, {
                 currentSeason: selectedSeason,
@@ -310,43 +332,41 @@ const DetailModal = ({ show, data, type: propType, onClose }) => {
     };
 
     const handleStepMinus = () => {
-        if (selectedEpisode > 0) {
-            handleEpisodeChange(selectedEpisode - 1);
-        }
+        if (selectedEpisode > 0) handleEpisodeChange(selectedEpisode - 1);
     };
 
     const handleStepPlus = () => {
         const effectiveMax = curSeasonMaxEp > 0 ? curSeasonMaxEp : 30;
         if (selectedEpisode < effectiveMax) {
             handleEpisodeChange(selectedEpisode + 1);
+            return;
+        }
+        const curIdx = regularSeasons.findIndex(s => s.season_number === selectedSeason);
+        if (curIdx >= 0 && curIdx < regularSeasons.length - 1) {
+            const nextSeason = regularSeasons[curIdx + 1];
+            setSelectedSeason(nextSeason.season_number);
+            setSelectedEpisode(1);
+            if (isInWatchlist) {
+                updateSeriesProgress(data.id, {
+                    currentSeason: nextSeason.season_number,
+                    currentEpisode: 1,
+                    status: 'watching',
+                    watched: false
+                });
+            }
         } else {
-            const curIdx = regularSeasons.findIndex(s => s.season_number === selectedSeason);
-            if (curIdx >= 0 && curIdx < regularSeasons.length - 1) {
-                const nextSeason = regularSeasons[curIdx + 1];
-                setSelectedSeason(nextSeason.season_number);
-                setSelectedEpisode(1);
-                if (isInWatchlist) {
-                    updateSeriesProgress(data.id, {
-                        currentSeason: nextSeason.season_number,
-                        currentEpisode: 1,
-                        status: 'watching',
-                        watched: false
-                    });
-                }
-            } else {
-                const lastSeason = regularSeasons.length > 0 ? regularSeasons[regularSeasons.length - 1] : null;
-                const lastSeasonNum = lastSeason ? lastSeason.season_number : totalSeasons;
-                const lastMax = lastSeason ? (lastSeason.episode_count || 1) : effectiveMax;
-                setSelectedSeason(lastSeasonNum);
-                setSelectedEpisode(lastMax);
-                if (isInWatchlist) {
-                    updateSeriesProgress(data.id, {
-                        currentSeason: lastSeasonNum,
-                        currentEpisode: lastMax,
-                        status: 'completed',
-                        watched: true
-                    });
-                }
+            const lastSeason = regularSeasons.length > 0 ? regularSeasons[regularSeasons.length - 1] : null;
+            const lastSeasonNum = lastSeason ? lastSeason.season_number : totalSeasons;
+            const lastMax = lastSeason ? (Number(lastSeason.episode_count) || 1) : effectiveMax;
+            setSelectedSeason(lastSeasonNum);
+            setSelectedEpisode(lastMax);
+            if (isInWatchlist) {
+                updateSeriesProgress(data.id, {
+                    currentSeason: lastSeasonNum,
+                    currentEpisode: lastMax,
+                    status: 'completed',
+                    watched: true
+                });
             }
         }
     };
@@ -354,7 +374,7 @@ const DetailModal = ({ show, data, type: propType, onClose }) => {
     const handleStatusPillClick = (newStatus) => {
         const lastSeason = regularSeasons.length > 0 ? regularSeasons[regularSeasons.length - 1] : null;
         const lastSeasonNum = lastSeason ? lastSeason.season_number : totalSeasons;
-        const lastSeasonEpCount = lastSeason ? lastSeason.episode_count : 1;
+        const lastSeasonEpCount = lastSeason ? (Number(lastSeason.episode_count) || 1) : (totalEpisodes || 1);
 
         if (newStatus === 'completed') {
             setSelectedSeason(lastSeasonNum);
@@ -392,11 +412,11 @@ const DetailModal = ({ show, data, type: propType, onClose }) => {
     };
 
     const handleAddWithProgress = () => {
+        if (requireSignIn()) return;
         const lastSeason = regularSeasons.length > 0 ? regularSeasons[regularSeasons.length - 1] : null;
         const lastSeasonNum = lastSeason ? lastSeason.season_number : totalSeasons;
-        const isDone = selectedSeason === lastSeasonNum && selectedEpisode >= curSeasonMaxEp && curSeasonMaxEp > 0;
+        const isDone = selectedSeason === lastSeasonNum && curSeasonMaxEp > 0 && selectedEpisode >= curSeasonMaxEp;
         const status = isDone ? 'completed' : (selectedEpisode > 0 ? 'watching' : 'plan_to_watch');
-
         addToWatchlist(data, type, status, {
             currentSeason: selectedSeason,
             currentEpisode: selectedEpisode
@@ -404,23 +424,24 @@ const DetailModal = ({ show, data, type: propType, onClose }) => {
     };
 
     const handleAlreadyWatched = () => {
+        if (requireSignIn()) return;
         addToWatchlist(data, type, 'completed');
     };
 
     const handleToggleWatchedStatus = () => {
-        if (isInWatchlist) {
-            toggleWatched(data.id, type);
-        }
+        if (requireSignIn()) return;
+        if (isInWatchlist) toggleWatched(data.id, type);
     };
 
     const handleRemoveFromWatchlist = () => {
         if (watchlistItem) {
-            requestDelete(watchlistItem, type);
             onClose();
+            requestDelete(watchlistItem, type);
         }
     };
 
     const handleToggleFavorite = () => {
+        if (requireSignIn()) return;
         if (isInWatchlist) {
             toggleFavorite(data.id, type);
         } else {
@@ -429,246 +450,221 @@ const DetailModal = ({ show, data, type: propType, onClose }) => {
     };
 
     const handleShare = async () => {
-        const title = data.title || data.name;
+        const title = data.title || data.name || 'Untitled';
         const year = getYear(data);
-        const rating = data.vote_average ? `★ ${data.vote_average.toFixed(1)}/10` : '';
-        const shareText = `Check out "${title}" (${year}) ${rating} on Reelcase!`;
-        
+        const ratingNum = Number(data.vote_average);
+        const rating = Number.isFinite(ratingNum) && ratingNum > 0 ? ` · ${ratingNum.toFixed(1)}/10` : '';
+        const tmdbUrl = `https://www.themoviedb.org/${type === 'series' ? 'tv' : 'movie'}/${data.id}`;
+        const shareText = `${title}${year ? ` (${year})` : ''}${rating}`;
+
         try {
             if (navigator.share) {
-                await navigator.share({
-                    title: `Reelcase | ${title}`,
-                    text: shareText,
-                    url: window.location.href
-                });
-            } else if (navigator.clipboard) {
-                await navigator.clipboard.writeText(`${shareText}\nhttps://www.themoviedb.org/${type}/${data.id}`);
-                notify('Title and link copied to clipboard!', 'info');
+                await navigator.share({ title: `${title} — Reelcase`, text: shareText, url: tmdbUrl });
+            } else if (navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(`${shareText}\n${tmdbUrl}`);
+                notify('Title and TMDb link copied to clipboard', 'info');
             }
         } catch {
-            // Ignore cancelled share
+            // Cancelled share or denied clipboard
         }
     };
 
-    // Determine active status pill
     let currentActiveStatus = 'plan_to_watch';
-    if (watchlistItem?.watched || (progress && progress.percentage === 100)) {
+    if (watchlistItem?.watched || (progress?.hasKnownTotal && progress.percentage === 100)) {
         currentActiveStatus = 'completed';
     } else if (selectedEpisode > 0 || watchlistItem?.status === 'watching') {
         currentActiveStatus = 'watching';
     }
 
-    const backdropPath = data.backdrop_path || data.backdrop;
-    const posterPath = data.poster_path || data.poster;
-    const backdropUrl = backdropPath 
-        ? getPosterUrl(backdropPath, 'w1280') 
-        : (posterPath ? getPosterUrl(posterPath, 'w500') : null);
-    const title = data.title || data.name;
+    const backdropPath = data.backdrop_path || data.backdrop || null;
+    const backdropUrl = backdropPath ? getPosterUrl(backdropPath, 'w1280') : null;
+    const title = data.title || data.name || 'Untitled';
+    const ratingNum = Number(data.vote_average);
+    const hasRating = Number.isFinite(ratingNum) && ratingNum > 0;
+    const tmdbLinkType = type === 'series' ? 'tv' : 'movie';
+    const episodeSelectMax = Math.max(curSeasonMaxEp || 30, selectedEpisode);
 
     return (
-        <div id="detailModalOverlay" className="modal-overlay show" onClick={handleBackdropClick} role="dialog" aria-modal="true">
-            <div className="modal-container">
-                {/* Hero Backdrop Banner with Multi-Directional Atmospheric Fade */}
-                {backdropUrl && (
-                    <div className="detail-hero" aria-hidden="true">
-                        <img src={backdropUrl} alt="" onError={handleImageError} />
-                        <div className="detail-hero-fade" />
-                    </div>
-                )}
+        <div
+            id="detailModalOverlay"
+            className="modal-overlay show"
+            onClick={handleBackdropClick}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={titleId}
+        >
+            <div className="detail-modal-container">
+                <div className={`detail-hero${backdropUrl ? '' : ' detail-hero--ambient'}`} aria-hidden="true">
+                    {backdropUrl && (
+                        <img src={backdropUrl} alt="" decoding="async" onError={handleImageError} />
+                    )}
+                    <div className="detail-hero-fade" />
+                </div>
 
-                {/* Floating Close Button */}
-                <button 
-                    type="button" 
-                    className="detail-close-btn" 
-                    onClick={onClose} 
-                    aria-label="Close modal"
+                <button
+                    type="button"
+                    className="detail-close-btn"
+                    onClick={onClose}
+                    aria-label="Close details"
                     title="Close (Esc)"
                 >
-                    <X size={20} />
+                    <X size={19} aria-hidden="true" />
                 </button>
 
-                <div className={`detail-content-wrapper${backdropUrl ? ' has-backdrop' : ''}`}>
-                    {/* Left Poster Column */}
+                <div className="detail-content-wrapper">
                     <div className="detail-poster-col">
                         <div className="detail-poster">
-                            <img 
-                                src={getPosterUrl(data, 'w500')} 
-                                alt={title} 
-                                loading="lazy"
+                            <img
+                                src={getPosterUrl(data, 'w500')}
+                                alt={title}
                                 decoding="async"
                                 onError={handleImageError}
                             />
                         </div>
-
-                        {/* Anchor Card under poster if in library */}
-                        {isInWatchlist && (
-                            <div className="poster-side-card">
-                                <div className="poster-status-indicator">
-                                    <BookmarkCheck size={16} className="bookmark-icon" />
-                                    <span>{watchlistItem.watched ? 'Marked Watched' : 'In Library'}</span>
-                                </div>
-                                <button 
-                                    type="button" 
-                                    className="side-remove-btn"
-                                    onClick={handleRemoveFromWatchlist}
-                                >
-                                    <Trash2 size={13} /> Remove
-                                </button>
-                            </div>
-                        )}
                     </div>
 
-                    {/* Right Info Column */}
                     <div className="detail-info">
                         <div className="detail-header-block">
-                            <h1>{title}</h1>
-                            {data.tagline && <p className="detail-tagline">“{data.tagline}”</p>}
+                            <h1 id={titleId}>{title}</h1>
+                            {data.tagline && <p className="detail-tagline">&ldquo;{data.tagline}&rdquo;</p>}
                         </div>
 
-                        {/* Metadata Ribbon */}
-                        <div className="meta">
-                            <span className="meta-pill year">{getYear(data) || 'N/A'}</span>
-                            {isMovie && data.runtime ? (
-                                <span className="meta-pill runtime">{data.runtime} min</span>
-                            ) : null}
+                        <div className="detail-meta-row mono-num">
+                            <span className="meta-pill">{getYear(data) || 'N/A'}</span>
+                            {isMovie && Number(data.runtime) > 0 && (
+                                <span className="meta-pill">{data.runtime} min</span>
+                            )}
                             {!isMovie && (
-                                <span className="meta-pill series-count">
-                                    {totalSeasons} {totalSeasons === 1 ? 'Season' : 'Seasons'}
-                                    {totalEpisodes > 0 ? ` • ${totalEpisodes} Eps` : ''}
+                                <span className="meta-pill">
+                                    {totalSeasons} {totalSeasons === 1 ? 'season' : 'seasons'}
+                                    {totalEpisodes > 0 ? ` · ${totalEpisodes} eps` : ''}
                                 </span>
                             )}
-                            {data.vote_average ? (
-                                <span className="meta-pill rating">
-                                    <Star size={13} fill="currentColor" /> {data.vote_average.toFixed(1)}
+                            {hasRating && (
+                                <span className="meta-pill meta-pill--rating">
+                                    <Star size={12} fill="currentColor" aria-hidden="true" />
+                                    {ratingNum.toFixed(1)}
                                 </span>
-                            ) : null}
-                            {data.status && <span className="meta-pill status">{data.status}</span>}
+                            )}
+                            {data.status && <span className="meta-pill">{data.status}</span>}
                         </div>
 
-                        {/* Genres */}
-                        {data.genres && data.genres.length > 0 && (
+                        {Array.isArray(data.genres) && data.genres.length > 0 && (
                             <div className="detail-genres-row">
                                 {data.genres.map(g => (
-                                    <span key={g.id || g.name} className="genre-pill">
-                                        {g.name}
-                                    </span>
+                                    <span key={g.id || g.name} className="genre-pill">{g.name}</span>
                                 ))}
                             </div>
                         )}
 
-                        {/* Director / Creator */}
                         {directors && (
-                            <div className="detail-creators">
-                                <span className="creators-label">{isMovie ? 'Directed by:' : 'Created by:'}</span>
+                            <p className="detail-creators">
+                                <span className="creators-label">{isMovie ? 'Directed by' : 'Created by'}</span>{' '}
                                 <span className="creators-name">{directors}</span>
-                            </div>
+                            </p>
                         )}
 
-                        {/* ========================================================
-                            UNIFIED ACTION BAR (All controls in natural eye level)
-                           ======================================================== */}
                         <div className="detail-actions-bar">
                             {!isInWatchlist ? (
                                 <>
-                                    <button 
+                                    <button
                                         type="button"
-                                        className="detail-action-btn primary" 
+                                        className="btn btn--primary"
                                         onClick={handleAddWithProgress}
                                     >
-                                        <Plus size={16} /> Add to Reelcase
+                                        <Plus size={16} aria-hidden="true" /> Add to library
                                     </button>
-                                    <button 
+                                    <button
                                         type="button"
-                                        className="detail-action-btn secondary" 
+                                        className="btn btn--secondary"
                                         onClick={handleAlreadyWatched}
                                     >
-                                        <CheckCircle2 size={16} /> Already Watched
+                                        <CheckCircle2 size={16} aria-hidden="true" /> Mark watched
                                     </button>
                                 </>
                             ) : (
                                 <>
-                                    <div className="detail-status-pill in-list">
-                                        <Check size={16} />
-                                        <span>{watchlistItem.watched ? 'Watched' : 'In Reelcase'}</span>
-                                    </div>
-                                    <button 
+                                    <button
                                         type="button"
-                                        className="detail-action-btn secondary" 
+                                        className={`btn ${watchlistItem.watched ? 'btn--secondary' : 'btn--primary'}`}
                                         onClick={handleToggleWatchedStatus}
-                                        title={watchlistItem.watched ? "Mark as unwatched" : "Mark as watched"}
                                     >
-                                        <Eye size={16} /> 
-                                        {watchlistItem.watched ? 'Mark Unwatched' : 'Mark Watched'}
+                                        {watchlistItem.watched ? (
+                                            <>
+                                                <Eye size={16} aria-hidden="true" /> Mark unwatched
+                                            </>
+                                        ) : (
+                                            <>
+                                                <Check size={16} aria-hidden="true" /> Mark watched
+                                            </>
+                                        )}
                                     </button>
                                 </>
                             )}
 
-                            {/* Watch Trailer Button */}
                             {trailerKey && (
-                                <button 
-                                    type="button" 
-                                    className={`detail-action-btn trailer ${isPlayingTrailer ? 'active' : ''}`}
-                                    onClick={() => setIsPlayingTrailer(!isPlayingTrailer)}
+                                <button
+                                    type="button"
+                                    className={`btn btn--secondary ${isPlayingTrailer ? 'is-active' : ''}`}
+                                    onClick={() => setIsPlayingTrailer(prev => !prev)}
                                 >
-                                    <Play size={14} fill="currentColor" /> 
-                                    {isPlayingTrailer ? 'Hide Trailer' : 'Watch Trailer'}
+                                    <Play size={14} fill="currentColor" aria-hidden="true" />
+                                    {isPlayingTrailer ? 'Hide trailer' : 'Watch trailer'}
                                 </button>
                             )}
 
-                            {/* Favorite Button */}
-                            <button 
-                                type="button" 
-                                className={`detail-icon-btn fav-btn ${isFavorite ? 'active' : ''}`}
-                                onClick={handleToggleFavorite}
-                                title={isFavorite ? "Favorited" : "Add to favorites"}
-                                aria-label="Favorite"
-                            >
-                                <Heart size={18} fill={isFavorite ? "currentColor" : "none"} />
-                            </button>
-
-                            {/* Share Button */}
-                            <button 
-                                type="button" 
-                                className="detail-icon-btn share-btn"
-                                onClick={handleShare}
-                                title="Share this title"
-                                aria-label="Share"
-                            >
-                                <Share2 size={18} />
-                            </button>
-
-                            {/* Remove Button (if in library) */}
-                            {isInWatchlist && (
-                                <button 
-                                    type="button" 
-                                    className="detail-icon-btn danger-btn"
-                                    onClick={handleRemoveFromWatchlist}
-                                    title="Remove from Reelcase"
-                                    aria-label="Remove from Reelcase"
+                            <div className="detail-icon-actions">
+                                <button
+                                    type="button"
+                                    className={`icon-control-btn ${isFavorite ? 'is-fav' : ''}`}
+                                    onClick={handleToggleFavorite}
+                                    title={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+                                    aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+                                    aria-pressed={isFavorite}
                                 >
-                                    <Trash2 size={16} />
+                                    <Heart size={17} fill={isFavorite ? 'currentColor' : 'none'} aria-hidden="true" />
                                 </button>
-                            )}
+
+                                <button
+                                    type="button"
+                                    className="icon-control-btn"
+                                    onClick={handleShare}
+                                    title="Share title"
+                                    aria-label="Share title"
+                                >
+                                    <Share2 size={17} aria-hidden="true" />
+                                </button>
+
+                                {isInWatchlist && (
+                                    <button
+                                        type="button"
+                                        className="icon-control-btn is-danger"
+                                        onClick={handleRemoveFromWatchlist}
+                                        title="Remove from library"
+                                        aria-label="Remove from library"
+                                    >
+                                        <Trash2 size={16} aria-hidden="true" />
+                                    </button>
+                                )}
+                            </div>
                         </div>
 
-                        {/* Inline Trailer Player View */}
                         {trailerKey && isPlayingTrailer && (
                             <div className="inline-trailer-player">
                                 <div className="trailer-player-header">
-                                    <span>Official Trailer</span>
-                                    <button 
-                                        type="button" 
-                                        className="close-trailer-btn" 
+                                    <span>Official trailer</span>
+                                    <button
+                                        type="button"
+                                        className="close-trailer-btn"
                                         onClick={() => setIsPlayingTrailer(false)}
                                     >
-                                        <X size={15} /> Close Player
+                                        <X size={14} aria-hidden="true" /> Close
                                     </button>
                                 </div>
                                 <div className="trailer-iframe-wrap">
                                     <iframe
                                         src={`https://www.youtube-nocookie.com/embed/${trailerKey}?autoplay=1&rel=0`}
-                                        title="Official Trailer"
-                                        frameBorder="0"
+                                        title={`${title} official trailer`}
                                         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                                         allowFullScreen
                                     />
@@ -676,128 +672,123 @@ const DetailModal = ({ show, data, type: propType, onClose }) => {
                             </div>
                         )}
 
-                        {/* Interactive Manual Progress Tracker for TV Series */}
                         {!isMovie && (
-                            <div className="modal-progress-section">
+                            <section className="modal-progress-section" aria-label="Episode progress">
                                 <div className="modal-progress-header">
                                     <div className="modal-progress-title">
-                                        <Tv size={18} />
-                                        <span>Interactive Episode Tracker</span>
+                                        <Tv size={16} aria-hidden="true" />
+                                        <span>Episode progress</span>
                                     </div>
-                                    <div className="modal-status-pills">
-                                        <button 
+                                    <div className="modal-status-pills" role="group" aria-label="Series status">
+                                        <button
                                             type="button"
                                             className={`status-pill ${currentActiveStatus === 'plan_to_watch' ? 'active' : ''}`}
                                             onClick={() => handleStatusPillClick('plan_to_watch')}
+                                            aria-pressed={currentActiveStatus === 'plan_to_watch'}
                                         >
-                                            Plan to Watch
+                                            Plan
                                         </button>
-                                        <button 
+                                        <button
                                             type="button"
                                             className={`status-pill ${currentActiveStatus === 'watching' ? 'active' : ''}`}
                                             onClick={() => handleStatusPillClick('watching')}
+                                            aria-pressed={currentActiveStatus === 'watching'}
                                         >
                                             Watching
                                         </button>
-                                        <button 
+                                        <button
                                             type="button"
                                             className={`status-pill ${currentActiveStatus === 'completed' ? 'active' : ''}`}
                                             onClick={() => handleStatusPillClick('completed')}
+                                            aria-pressed={currentActiveStatus === 'completed'}
                                         >
-                                            Completed
+                                            Done
                                         </button>
                                     </div>
                                 </div>
 
-                                <div className="modal-progress-body">
-                                    <div className="modal-selectors-grid">
-                                        <div className="modal-selector-box">
-                                            <label>Current Season</label>
-                                            <select 
-                                                value={selectedSeason}
-                                                onChange={(e) => handleSeasonChange(e.target.value)}
-                                                className="modal-select"
-                                            >
-                                                {regularSeasons.length > 0 ? (
-                                                    regularSeasons.map(s => (
-                                                        <option key={s.season_number} value={s.season_number}>
-                                                            {s.name || `Season ${s.season_number}`} ({s.episode_count} eps)
-                                                        </option>
-                                                    ))
-                                                ) : (
-                                                    Array.from({ length: totalSeasons }, (_, i) => i + 1).map(s => (
-                                                        <option key={s} value={s}>Season {s}</option>
-                                                    ))
-                                                )}
-                                            </select>
-                                        </div>
-
-                                        <div className="modal-selector-box">
-                                            <label>Watched Episode</label>
-                                            <div className="modal-ep-stepper">
-                                                <button 
-                                                    type="button"
-                                                    className="modal-stepper-btn minus"
-                                                    onClick={handleStepMinus}
-                                                    disabled={selectedEpisode <= 0}
-                                                    title="Previous Episode"
-                                                    aria-label="Previous episode"
-                                                >
-                                                    <Minus size={14} />
-                                                </button>
-                                                <select 
-                                                    value={selectedEpisode}
-                                                    onChange={(e) => handleEpisodeChange(e.target.value)}
-                                                    className="modal-select inline-select"
-                                                >
-                                                    <option value={0}>0 (Not started)</option>
-                                                    {Array.from({ length: curSeasonMaxEp || 30 }, (_, i) => i + 1).map(ep => (
-                                                        <option key={ep} value={ep}>Ep {ep}</option>
-                                                    ))}
-                                                </select>
-                                                <button 
-                                                    type="button"
-                                                    className="modal-stepper-btn plus"
-                                                    onClick={handleStepPlus}
-                                                    title="Next Episode"
-                                                    aria-label="Next episode"
-                                                >
-                                                    <Plus size={14} />
-                                                </button>
-                                            </div>
-                                        </div>
+                                <div className="modal-selectors-grid">
+                                    <div className="modal-selector-box">
+                                        <label htmlFor={seasonSelectId}>Season</label>
+                                        <select
+                                            id={seasonSelectId}
+                                            value={selectedSeason}
+                                            onChange={(e) => handleSeasonChange(e.target.value)}
+                                            className="modal-select"
+                                        >
+                                            {regularSeasons.length > 0 ? (
+                                                regularSeasons.map(s => (
+                                                    <option key={s.season_number} value={s.season_number}>
+                                                        {s.name || `Season ${s.season_number}`} ({s.episode_count} eps)
+                                                    </option>
+                                                ))
+                                            ) : (
+                                                Array.from({ length: totalSeasons }, (_, i) => i + 1).map(s => (
+                                                    <option key={s} value={s}>Season {s}</option>
+                                                ))
+                                            )}
+                                        </select>
                                     </div>
 
-                                    {progress && (
-                                        <div className="modal-bar-container">
-                                            <div className="modal-bar-labels">
-                                                <span>Progress: <strong>{progress.watchedCount}</strong> / {progress.totalCount} episodes</span>
-                                                <span className="modal-bar-percent">{progress.percentage}%</span>
-                                            </div>
-                                            <div className="watching-progress-bar-bg">
-                                                <div 
-                                                    className="watching-progress-bar-fill"
-                                                    style={{ width: `${progress.percentage}%` }}
-                                                />
-                                            </div>
+                                    <div className="modal-selector-box">
+                                        <label htmlFor={episodeSelectId}>Episode</label>
+                                        <div className="modal-ep-stepper">
+                                            <button
+                                                type="button"
+                                                className="modal-stepper-btn"
+                                                onClick={handleStepMinus}
+                                                disabled={selectedEpisode <= 0}
+                                                aria-label="Previous episode"
+                                            >
+                                                <Minus size={14} aria-hidden="true" />
+                                            </button>
+                                            <select
+                                                id={episodeSelectId}
+                                                value={selectedEpisode}
+                                                onChange={(e) => handleEpisodeChange(e.target.value)}
+                                                className="modal-select inline-select"
+                                            >
+                                                <option value={0}>0 (Not started)</option>
+                                                {Array.from({ length: episodeSelectMax }, (_, i) => i + 1).map(ep => (
+                                                    <option key={ep} value={ep}>Ep {ep}</option>
+                                                ))}
+                                            </select>
+                                            <button
+                                                type="button"
+                                                className="modal-stepper-btn modal-stepper-btn--plus"
+                                                onClick={handleStepPlus}
+                                                aria-label="Next episode"
+                                            >
+                                                <Plus size={14} aria-hidden="true" />
+                                            </button>
                                         </div>
-                                    )}
+                                    </div>
                                 </div>
-                            </div>
+
+                                {progress && progress.hasKnownTotal && (
+                                    <div className="modal-bar-container">
+                                        <div className="modal-bar-labels mono-num">
+                                            <span><strong>{progress.watchedCount}</strong> / {progress.totalCount} episodes</span>
+                                            <span className="modal-bar-percent">{progress.percentage}%</span>
+                                        </div>
+                                        <div className="progress-track">
+                                            <div className="progress-fill" style={{ width: `${progress.percentage}%` }} />
+                                        </div>
+                                    </div>
+                                )}
+                            </section>
                         )}
 
-                        {/* Synopsis */}
-                        <div className="detail-synopsis-section">
+                        <div className="detail-section">
                             <h2>Synopsis</h2>
-                            <p className="plot">{data.overview || 'No synopsis provided for this title.'}</p>
+                            <p className="detail-plot">{data.overview || 'No synopsis provided for this title.'}</p>
                         </div>
-                        
-                        {/* Where to Watch */}
-                        <div className="detail-providers-section">
-                            <h2>Where to Watch &bull; {regionLabel}</h2>
-                            <div className="providers-list">
-                                {providerGroups.length > 0 ? (
-                                    providerGroups.map(group => (
+
+                        <div className="detail-section">
+                            <h2>Where to watch · {regionLabel}</h2>
+                            {providerGroups.length > 0 ? (
+                                <div className="providers-list">
+                                    {providerGroups.map(group => (
                                         <div key={group.label} className="provider-group">
                                             <span className="provider-group-label">{group.label}</span>
                                             <div className="provider-logos">
@@ -808,12 +799,11 @@ const DetailModal = ({ show, data, type: propType, onClose }) => {
                                                             href={watchLink}
                                                             target="_blank"
                                                             rel="noopener noreferrer"
-                                                            title={`${p.provider_name} — open streaming options`}
+                                                            title={`${p.provider_name} — view options on TMDb`}
                                                             className="provider-logo-link"
                                                         >
                                                             <img
                                                                 src={getPosterUrl(p.logo_path, 'w200')}
-                                                                title={p.provider_name}
                                                                 alt={p.provider_name}
                                                                 loading="lazy"
                                                                 decoding="async"
@@ -824,8 +814,8 @@ const DetailModal = ({ show, data, type: propType, onClose }) => {
                                                         <img
                                                             key={p.provider_id}
                                                             src={getPosterUrl(p.logo_path, 'w200')}
-                                                            title={p.provider_name}
                                                             alt={p.provider_name}
+                                                            title={p.provider_name}
                                                             loading="lazy"
                                                             decoding="async"
                                                             onError={handleImageError}
@@ -834,36 +824,35 @@ const DetailModal = ({ show, data, type: propType, onClose }) => {
                                                 ))}
                                             </div>
                                         </div>
-                                    ))
-                                ) : (
-                                    <p className="subtle">Not currently available on major digital/streaming platforms in this region.</p>
-                                )}
-                            </div>
+                                    ))}
+                                </div>
+                            ) : (
+                                <p className="detail-subtle">Not currently listed on major streaming services in this region.</p>
+                            )}
                         </div>
 
-                        {/* Top Billed Cast */}
                         {cast.length > 0 && (
-                            <div className="detail-cast-section">
+                            <div className="detail-section">
                                 <div className="cast-header">
-                                    <h2>Top Billed Cast</h2>
+                                    <h2>Top cast</h2>
                                     <div className="cast-controls">
-                                        <button 
+                                        <button
                                             type="button"
-                                            className="cast-arrow" 
-                                            onClick={() => scrollCastBy(-1)} 
-                                            disabled={!castCanLeft} 
+                                            className="cast-arrow"
+                                            onClick={() => scrollCastBy(-1)}
+                                            disabled={!castCanLeft}
                                             aria-label="Scroll cast left"
                                         >
-                                            <ChevronLeft size={16} />
+                                            <ChevronLeft size={16} aria-hidden="true" />
                                         </button>
-                                        <button 
+                                        <button
                                             type="button"
-                                            className="cast-arrow" 
-                                            onClick={() => scrollCastBy(1)} 
-                                            disabled={!castCanRight} 
+                                            className="cast-arrow"
+                                            onClick={() => scrollCastBy(1)}
+                                            disabled={!castCanRight}
                                             aria-label="Scroll cast right"
                                         >
-                                            <ChevronRight size={16} />
+                                            <ChevronRight size={16} aria-hidden="true" />
                                         </button>
                                     </div>
                                 </div>
@@ -882,18 +871,24 @@ const DetailModal = ({ show, data, type: propType, onClose }) => {
                                             key={person.cast_id || person.credit_id || person.id}
                                             className="cast-card"
                                             title={`${person.name} — search actor`}
-                                            href={`https://www.google.com/search?q=${encodeURIComponent(person.name + ' actor')}`}
+                                            href={`https://www.google.com/search?q=${encodeURIComponent(`${person.name} actor`)}`}
                                             target="_blank"
                                             rel="noopener noreferrer"
                                             onClick={onCastClick}
                                         >
-                                            <img
-                                                src={person.profile_path ? getPosterUrl(person.profile_path, 'w200') : getPosterUrl(null)}
-                                                alt={person.name}
-                                                loading="lazy"
-                                                decoding="async"
-                                                onError={handleImageError}
-                                            />
+                                            {person.profile_path ? (
+                                                <img
+                                                    src={getPosterUrl(person.profile_path, 'w200')}
+                                                    alt={person.name}
+                                                    loading="lazy"
+                                                    decoding="async"
+                                                    onError={handleImageError}
+                                                />
+                                            ) : (
+                                                <div className="cast-avatar-fallback" aria-hidden="true">
+                                                    {getInitials(person.name)}
+                                                </div>
+                                            )}
                                             <span className="cast-name">{person.name}</span>
                                             {person.character && <span className="cast-char">{person.character}</span>}
                                         </a>
@@ -902,30 +897,29 @@ const DetailModal = ({ show, data, type: propType, onClose }) => {
                             </div>
                         )}
 
-                        {/* Ratings & External Links */}
-                        <div className="detail-links-section">
-                            <h2>Ratings & External Links</h2>
-                            <div className="ratings">
-                                <span className="rating-tag tmdb">
-                                    TMDb: <b>{data.vote_average ? data.vote_average.toFixed(1) : 'N/A'}</b>/10
+                        <div className="detail-section">
+                            <h2>Links</h2>
+                            <div className="detail-external-links">
+                                <span className="external-pill mono-num">
+                                    TMDb <strong>{hasRating ? ratingNum.toFixed(1) : 'N/A'}</strong>/10
                                 </span>
                                 {imdbId && (
-                                    <a 
-                                        href={`https://www.imdb.com/title/${imdbId}`} 
-                                        target="_blank" 
-                                        rel="noopener noreferrer" 
-                                        className="imdb-link"
+                                    <a
+                                        href={`https://www.imdb.com/title/${encodeURIComponent(imdbId)}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="external-link-btn"
                                     >
                                         IMDb ↗
                                     </a>
                                 )}
-                                <a 
-                                    href={`https://www.themoviedb.org/${type}/${data.id}`}
+                                <a
+                                    href={`https://www.themoviedb.org/${tmdbLinkType}/${data.id}`}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="tmdb-link"
+                                    className="external-link-btn"
                                 >
-                                    TMDb Page ↗
+                                    TMDb page ↗
                                 </a>
                             </div>
                         </div>

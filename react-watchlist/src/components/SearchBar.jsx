@@ -4,26 +4,31 @@ import { tmdb, getPosterUrl, handleImageError, getYear } from '../services/tmdb'
 import { useWatchlist } from '../contexts/WatchlistContext';
 import { useAuth } from '../contexts/AuthContext';
 
-const SearchBar = ({ onSelect }) => {
+const SearchBar = ({ onSelect, onRequireAuth }) => {
     const { watchlist, addToWatchlist } = useWatchlist();
     const { user } = useAuth();
     const [query, setQuery] = useState('');
     const [results, setResults] = useState([]);
     const [isActive, setIsActive] = useState(false);
     const [loading, setLoading] = useState(false);
+    const [hasError, setHasError] = useState(false);
     const [highlightedIndex, setHighlightedIndex] = useState(-1);
     const searchRef = useRef(null);
     const inputRef = useRef(null);
+    const hoverTimerRef = useRef(null);
 
-    // Dismiss dropdown on outside click
+    // Dismiss dropdown on outside press
     useEffect(() => {
-        const handleClickOutside = (event) => {
+        const handleOutside = (event) => {
             if (searchRef.current && !searchRef.current.contains(event.target)) {
                 setIsActive(false);
             }
         };
-        document.addEventListener('click', handleClickOutside);
-        return () => document.removeEventListener('click', handleClickOutside);
+        document.addEventListener('pointerdown', handleOutside);
+        return () => {
+            document.removeEventListener('pointerdown', handleOutside);
+            clearTimeout(hoverTimerRef.current);
+        };
     }, []);
 
     // Debounced search query
@@ -33,35 +38,39 @@ const SearchBar = ({ onSelect }) => {
             setResults([]);
             setIsActive(false);
             setLoading(false);
+            setHasError(false);
             setHighlightedIndex(-1);
-            return;
+            return undefined;
         }
 
         setLoading(true);
+        setHasError(false);
         const controller = new AbortController();
         const timer = setTimeout(async () => {
             try {
                 const data = await tmdb.search(trimmed, { signal: controller.signal });
-                if (!controller.signal.aborted) {
-                    if (data && data.results) {
-                        const valid = data.results.filter(item => 
-                            item.media_type === 'movie' || item.media_type === 'tv'
-                        ).slice(0, 8);
-                        setResults(valid);
-                        setIsActive(true);
-                    } else {
-                        setResults([]);
-                        setIsActive(true);
-                    }
-                    setLoading(false);
-                    setHighlightedIndex(-1);
+                if (controller.signal.aborted) return;
+                if (data && Array.isArray(data.results)) {
+                    const valid = data.results
+                        .filter(item => item.media_type === 'movie' || item.media_type === 'tv')
+                        .slice(0, 8);
+                    setResults(valid);
+                    setHasError(false);
+                } else {
+                    setResults([]);
+                    setHasError(data === null);
                 }
+                setIsActive(true);
+                setLoading(false);
+                setHighlightedIndex(-1);
             } catch (err) {
-                if (err.name !== 'AbortError') {
+                if (err?.name !== 'AbortError') {
                     setLoading(false);
+                    setHasError(true);
+                    setIsActive(true);
                 }
             }
-        }, 300);
+        }, 280);
 
         return () => {
             clearTimeout(timer);
@@ -73,6 +82,7 @@ const SearchBar = ({ onSelect }) => {
         setIsActive(false);
         setQuery('');
         setHighlightedIndex(-1);
+        inputRef.current?.blur();
         onSelect(item.id, item.media_type === 'tv' ? 'series' : 'movie', item);
     }, [onSelect]);
 
@@ -80,14 +90,25 @@ const SearchBar = ({ onSelect }) => {
         setQuery('');
         setResults([]);
         setIsActive(false);
+        setHasError(false);
         setHighlightedIndex(-1);
         inputRef.current?.focus();
     }, []);
+
+    const schedulePrefetch = (item) => {
+        clearTimeout(hoverTimerRef.current);
+        if (!item?.id) return;
+        const type = item.media_type === 'tv' ? 'series' : 'movie';
+        hoverTimerRef.current = setTimeout(() => {
+            tmdb.getDetails(item.id, type);
+        }, 90);
+    };
 
     const handleKeyDown = (e) => {
         if (!isActive || results.length === 0) {
             if (e.key === 'Escape') {
                 setIsActive(false);
+                inputRef.current?.blur();
             }
             return;
         }
@@ -100,103 +121,124 @@ const SearchBar = ({ onSelect }) => {
             setHighlightedIndex(prev => (prev > 0 ? prev - 1 : results.length - 1));
         } else if (e.key === 'Enter') {
             e.preventDefault();
-            if (highlightedIndex >= 0 && highlightedIndex < results.length) {
-                handleSelect(results[highlightedIndex]);
-            } else if (results.length > 0) {
-                handleSelect(results[0]);
-            }
+            const target = highlightedIndex >= 0 && highlightedIndex < results.length
+                ? results[highlightedIndex]
+                : results[0];
+            if (target) handleSelect(target);
         } else if (e.key === 'Escape') {
             setIsActive(false);
+            inputRef.current?.blur();
         }
     };
 
     const isItemInWatchlist = (item) => {
         if (!user) return false;
         const list = item.media_type === 'tv' ? watchlist.series : watchlist.movies;
-        return list.some(i => i.id === item.id);
+        return list.some(i => String(i.id) === String(item.id));
     };
 
     const handleQuickAdd = async (e, item) => {
         e.stopPropagation();
         if (!user) {
-            onSelect(item.id, item.media_type === 'tv' ? 'series' : 'movie', item);
+            onRequireAuth?.();
             return;
         }
-        await addToWatchlist(item, item.media_type === 'tv' ? 'series' : 'movie', 'plan_to_watch');
+        const type = item.media_type === 'tv' ? 'series' : 'movie';
+        const cached = tmdb.getCachedDetails(item.id, type);
+        await addToWatchlist(cached ? { ...item, ...cached } : item, type, 'plan_to_watch');
     };
+
+    const activeOptionId = highlightedIndex >= 0 && results[highlightedIndex]
+        ? `search-option-${results[highlightedIndex].media_type}-${results[highlightedIndex].id}`
+        : undefined;
 
     return (
         <div className="search-section" ref={searchRef}>
             <div className="search-input-wrapper">
-                <Search size={18} className="search-icon-left" />
-                <input 
+                <Search size={17} className="search-icon-left" aria-hidden="true" />
+                <input
                     ref={inputRef}
-                    type="text" 
-                    id="searchInput" 
-                    placeholder="Search movies & TV series... (Press / to focus)" 
+                    type="text"
+                    id="searchInput"
+                    role="combobox"
+                    aria-expanded={isActive}
+                    aria-controls="search-results-listbox"
+                    aria-activedescendant={activeOptionId}
+                    aria-autocomplete="list"
+                    placeholder="Search movies & series..."
                     autoComplete="off"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    onFocus={() => { if (results.length > 0 || query.trim().length >= 2) setIsActive(true); }}
+                    onFocus={() => {
+                        if (results.length > 0 || query.trim().length >= 2) setIsActive(true);
+                    }}
                     onKeyDown={handleKeyDown}
-                    aria-label="Search movies and series"
+                    aria-label="Search movies and TV series"
                 />
-                
+
                 <div className="search-input-actions">
-                    {loading && <Loader2 size={16} className="search-spinner" />}
+                    {loading && <Loader2 size={16} className="search-spinner" aria-label="Searching" />}
                     {query && !loading && (
-                        <button 
-                            type="button" 
-                            className="search-clear-btn" 
+                        <button
+                            type="button"
+                            className="search-clear-btn"
                             onClick={handleClear}
                             title="Clear search"
                             aria-label="Clear search query"
                         >
-                            <X size={15} />
+                            <X size={15} aria-hidden="true" />
                         </button>
                     )}
-                    <kbd className="search-kbd-shortcut" title="Press / to search">/</kbd>
+                    <kbd className="search-kbd-shortcut" title="Press / to focus search">/</kbd>
                 </div>
             </div>
-            
+
             {isActive && (
                 <div className="search-results active">
                     {results.length > 0 ? (
-                        <ul role="listbox">
+                        <ul id="search-results-listbox" role="listbox" aria-label="Search results">
                             {results.map((item, idx) => {
                                 const isSeries = item.media_type === 'tv';
                                 const inList = isItemInWatchlist(item);
                                 const isHighlighted = idx === highlightedIndex;
-                                const rating = item.vote_average ? item.vote_average.toFixed(1) : null;
-                                
+                                const rating = Number(item.vote_average) > 0 ? Number(item.vote_average).toFixed(1) : null;
+                                const title = item.title || item.name || 'Untitled';
+                                const optionId = `search-option-${item.media_type}-${item.id}`;
+
                                 return (
-                                    <li 
-                                        key={`${item.media_type}-${item.id}`} 
+                                    <li
+                                        key={optionId}
+                                        id={optionId}
                                         className={`search-result-item ${isHighlighted ? 'highlighted' : ''}`}
                                         onClick={() => handleSelect(item)}
-                                        onMouseEnter={() => { setHighlightedIndex(index); if (item?.id) tmdb.getDetails(item.id, item.media_type === 'tv' ? 'series' : 'movie'); }}
+                                        onMouseEnter={() => {
+                                            setHighlightedIndex(idx);
+                                            schedulePrefetch(item);
+                                        }}
+                                        onMouseLeave={() => clearTimeout(hoverTimerRef.current)}
                                         role="option"
                                         aria-selected={isHighlighted}
                                     >
-                                        <img 
-                                            src={getPosterUrl(item, 'w200')} 
-                                            alt="" 
-                                            loading="lazy" 
-                                            onError={handleImageError} 
+                                        <img
+                                            src={getPosterUrl(item, 'w200')}
+                                            alt=""
+                                            loading="lazy"
+                                            decoding="async"
+                                            onError={handleImageError}
                                         />
                                         <div className="item-info">
                                             <div className="title-row">
-                                                <span className="title">{item.title || item.name}</span>
+                                                <span className="title">{title}</span>
                                                 <span className={`media-badge ${isSeries ? 'series' : 'movie'}`}>
-                                                    {isSeries ? <Tv size={11} /> : <Film size={11} />}
+                                                    {isSeries ? <Tv size={11} aria-hidden="true" /> : <Film size={11} aria-hidden="true" />}
                                                     {isSeries ? 'Series' : 'Movie'}
                                                 </span>
                                             </div>
                                             <div className="meta-row">
-                                                <span className="year">{getYear(item) || 'N/A'}</span>
+                                                <span className="mono-num">{getYear(item) || 'N/A'}</span>
                                                 {rating && (
-                                                    <span className="rating-pill">
-                                                        <Star size={11} className="star-icon" fill="currentColor" /> {rating}
+                                                    <span className="rating-pill mono-num">
+                                                        <Star size={11} fill="currentColor" aria-hidden="true" /> {rating}
                                                     </span>
                                                 )}
                                             </div>
@@ -204,18 +246,18 @@ const SearchBar = ({ onSelect }) => {
 
                                         <div className="search-item-action">
                                             {inList ? (
-                                                <span className="in-list-badge" title="Already in your library">
-                                                    <Check size={14} /> Added
+                                                <span className="in-list-badge" title="Saved in your library">
+                                                    <Check size={14} aria-hidden="true" /> Saved
                                                 </span>
                                             ) : (
                                                 <button
                                                     type="button"
                                                     className="quick-add-btn"
                                                     onClick={(e) => handleQuickAdd(e, item)}
-                                                    title="Quick add to Watchlist"
-                                                    aria-label="Add to watchlist"
+                                                    title={`Add ${title} to library`}
+                                                    aria-label={`Add ${title} to library`}
                                                 >
-                                                    <Plus size={14} /> Add
+                                                    <Plus size={14} aria-hidden="true" /> Add
                                                 </button>
                                             )}
                                         </div>
@@ -226,7 +268,11 @@ const SearchBar = ({ onSelect }) => {
                     ) : (
                         query.trim().length >= 2 && !loading && (
                             <div className="search-empty-state">
-                                <p>No movies or TV shows found matching <strong>"{query}"</strong></p>
+                                <p>
+                                    {hasError
+                                        ? 'Unable to reach TMDb right now. Check your connection and try again.'
+                                        : <>No movies or TV shows matched <strong>&ldquo;{query.trim()}&rdquo;</strong>.</>}
+                                </p>
                             </div>
                         )
                     )}

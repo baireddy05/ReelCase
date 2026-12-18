@@ -1,10 +1,28 @@
-// Utility to calculate series progress metrics and watch time statistics
+// Utility to calculate series progress metrics, categories, and watch time statistics
+
+export const getSeriesCategory = (series) => {
+    if (!series) return 'plan';
+    if (series.watched === true || series.status === 'completed') return 'completed';
+    if (series.status === 'watching' || Number(series.currentEpisode) > 0) return 'watching';
+    return 'plan';
+};
+
+export const getEpisodeRuntime = (item) => {
+    const first = Array.isArray(item?.episode_run_time) ? Number(item.episode_run_time[0]) : 0;
+    if (Number.isFinite(first) && first > 0) return first;
+    const last = Number(item?.last_episode_to_air?.runtime);
+    if (Number.isFinite(last) && last > 0) return last;
+    const avg = Number(item?.avg_runtime);
+    if (Number.isFinite(avg) && avg > 0) return avg;
+    return 45;
+};
 
 export const calculateSeriesProgress = (item) => {
     if (!item) {
         return {
             watchedCount: 0,
             totalCount: 0,
+            hasKnownTotal: false,
             percentage: 0,
             currentSeason: 1,
             currentEpisode: 0,
@@ -16,68 +34,81 @@ export const calculateSeriesProgress = (item) => {
         };
     }
 
-    const seasonsDetail = item.seasons_detail || [];
-    const totalSeasons = item.total_seasons || (seasonsDetail.length > 0 ? seasonsDetail.length : 1);
+    const seasonsDetail = Array.isArray(item.seasons_detail) ? item.seasons_detail : [];
+    const totalSeasons = Math.max(
+        1,
+        Number(item.total_seasons) || Number(item.number_of_seasons) || (seasonsDetail.length > 0 ? seasonsDetail.length : 1)
+    );
 
     // Total episodes in regular seasons
-    let totalCount = item.total_episodes || 0;
+    let totalCount = Number(item.total_episodes) || Number(item.number_of_episodes) || 0;
     if (totalCount === 0 && seasonsDetail.length > 0) {
-        totalCount = seasonsDetail.reduce((acc, s) => acc + (s.episode_count || 0), 0);
+        totalCount = seasonsDetail.reduce((acc, s) => acc + (Number(s.episode_count) || 0), 0);
     }
-    if (totalCount === 0) totalCount = 1; // Avoid division by 0
+    const hasKnownTotal = totalCount > 0;
 
-    const currentSeason = item.currentSeason || 1;
-    const currentEpisode = item.currentEpisode || 0;
+    const currentSeason = Math.max(1, Number(item.currentSeason) || 1);
+    const currentEpisode = Math.max(0, Number(item.currentEpisode) || 0);
 
     // Current season's episode count
     const curSeasonObj = seasonsDetail.find(s => s.season_number === currentSeason);
-    const seasonEpisodeCount = curSeasonObj?.episode_count || (seasonsDetail.length > 0 ? 0 : Math.ceil(totalCount / totalSeasons));
+    const seasonEpisodeCount = Number(curSeasonObj?.episode_count)
+        || (hasKnownTotal && seasonsDetail.length === 0 ? Math.ceil(totalCount / totalSeasons) : 0);
 
     // Calculate total episodes watched across all seasons
     let watchedCount = 0;
     const isCompleted = item.watched === true || item.status === 'completed';
 
     if (isCompleted) {
-        watchedCount = totalCount;
+        watchedCount = hasKnownTotal ? totalCount : currentEpisode;
     } else if (seasonsDetail.length > 0) {
         for (const s of seasonsDetail) {
+            const epCount = Number(s.episode_count) || 0;
             if (s.season_number < currentSeason) {
-                watchedCount += (s.episode_count || 0);
+                watchedCount += epCount;
             } else if (s.season_number === currentSeason) {
-                watchedCount += Math.min(currentEpisode, s.episode_count || currentEpisode);
+                watchedCount += epCount > 0 ? Math.min(currentEpisode, epCount) : currentEpisode;
             }
         }
-    } else {
+    } else if (hasKnownTotal) {
         const avgPerSeason = totalCount / totalSeasons;
         watchedCount = Math.min(totalCount, Math.round(((currentSeason - 1) * avgPerSeason) + currentEpisode));
+    } else {
+        watchedCount = currentEpisode;
     }
 
-    const percentage = Math.min(100, Math.max(0, Math.round((watchedCount / totalCount) * 100)));
-    const remainingCount = Math.max(0, totalCount - watchedCount);
-    const avgEpisodeDuration = item.episode_run_time?.[0] || 45; // default 45 mins
-    const remainingHours = Math.round((remainingCount * avgEpisodeDuration) / 60 * 10) / 10;
+    if (hasKnownTotal) {
+        watchedCount = Math.min(totalCount, Math.max(0, watchedCount));
+    }
+
+    const percentage = isCompleted
+        ? 100
+        : (hasKnownTotal ? Math.min(100, Math.max(0, Math.round((watchedCount / totalCount) * 100))) : 0);
+
+    const remainingCount = hasKnownTotal ? Math.max(0, totalCount - watchedCount) : 0;
+    const avgEpisodeDuration = getEpisodeRuntime(item);
+    const remainingHours = Math.round(((remainingCount * avgEpisodeDuration) / 60) * 10) / 10;
 
     // Next up episode indicator
-    let nextEpisode = null;
-    if (isCompleted || percentage === 100) {
+    let nextEpisode;
+    if (isCompleted || (hasKnownTotal && percentage === 100)) {
         nextEpisode = 'Completed';
     } else if (currentEpisode === 0) {
-        nextEpisode = `Start S${currentSeason} E1`;
+        nextEpisode = `Start S${currentSeason} · E1`;
     } else if (seasonEpisodeCount > 0 && currentEpisode < seasonEpisodeCount) {
-        nextEpisode = `Next: S${currentSeason} E${currentEpisode + 1}`;
+        nextEpisode = `Next: S${currentSeason} · E${currentEpisode + 1}`;
+    } else if (seasonEpisodeCount === 0) {
+        nextEpisode = `Next: S${currentSeason} · E${currentEpisode + 1}`;
     } else {
         const nextSeasonNum = currentSeason + 1;
-        const nextSeasonExists = seasonsDetail.some(s => s.season_number === nextSeasonNum) || (nextSeasonNum <= totalSeasons);
-        if (nextSeasonExists) {
-            nextEpisode = `Next: S${nextSeasonNum} E1`;
-        } else {
-            nextEpisode = 'Final Episode Watched';
-        }
+        const nextSeasonExists = seasonsDetail.some(s => s.season_number === nextSeasonNum) || nextSeasonNum <= totalSeasons;
+        nextEpisode = nextSeasonExists ? `Next: S${nextSeasonNum} · E1` : 'Final episode watched';
     }
 
     return {
         watchedCount,
         totalCount,
+        hasKnownTotal,
         percentage,
         currentSeason,
         currentEpisode,
@@ -90,35 +121,32 @@ export const calculateSeriesProgress = (item) => {
 };
 
 export const calculateWatchTimeStats = (movies = [], series = []) => {
-    // Watched movies: average 115 minutes or item.runtime
     let movieMinutes = 0;
     let watchedMoviesCount = 0;
     for (const m of movies) {
         if (m.watched) {
             watchedMoviesCount++;
-            movieMinutes += (m.runtime || 115);
+            const rt = Number(m.runtime);
+            movieMinutes += (Number.isFinite(rt) && rt > 0 ? rt : 115);
         }
     }
 
-    // Series: sum watched episodes * episode runtime (~45 mins)
     let seriesMinutes = 0;
     let watchedEpisodesCount = 0;
     let completedSeriesCount = 0;
     let watchingSeriesCount = 0;
 
     for (const s of series) {
-        if (s.watched || s.status === 'completed') {
-            completedSeriesCount++;
-        } else if (s.status === 'watching' || (s.currentEpisode && s.currentEpisode > 0)) {
-            watchingSeriesCount++;
-        }
+        const cat = getSeriesCategory(s);
+        if (cat === 'completed') completedSeriesCount++;
+        else if (cat === 'watching') watchingSeriesCount++;
 
         const prog = calculateSeriesProgress(s);
         watchedEpisodesCount += prog.watchedCount;
-        seriesMinutes += prog.watchedCount * (s.episode_run_time?.[0] || 45);
+        seriesMinutes += prog.watchedCount * getEpisodeRuntime(s);
     }
 
-    const totalMinutes = movieMinutes + seriesMinutes;
+    const totalMinutes = Math.round(movieMinutes + seriesMinutes);
     const totalHours = Math.floor(totalMinutes / 60);
     const days = Math.floor(totalHours / 24);
     const remHours = totalHours % 24;
@@ -144,4 +172,3 @@ export const calculateWatchTimeStats = (movies = [], series = []) => {
         watchingSeriesCount
     };
 };
-

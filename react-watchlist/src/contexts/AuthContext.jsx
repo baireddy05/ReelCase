@@ -1,11 +1,11 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { 
-    auth, 
-    onAuthStateChanged, 
-    signInWithPopup, 
-    googleProvider, 
-    signOut, 
-    signInWithEmailAndPassword, 
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
+import {
+    auth,
+    onAuthStateChanged,
+    signInWithPopup,
+    googleProvider,
+    signOut,
+    signInWithEmailAndPassword,
     createUserWithEmailAndPassword,
     sendPasswordResetEmail
 } from '../services/firebase';
@@ -16,34 +16,42 @@ export const useAuth = () => useContext(AuthContext);
 
 export const AuthProvider = ({ children }) => {
     const [user, setUser] = useState(null);
-    const [loading, setLoading] = useState(true);
+    const [authLoading, setAuthLoading] = useState(true);
 
     useEffect(() => {
-        const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-            setUser(currentUser);
-            setLoading(false);
-        });
+        const unsubscribe = onAuthStateChanged(
+            auth,
+            (currentUser) => {
+                setUser(currentUser);
+                setAuthLoading(false);
+            },
+            (err) => {
+                console.error('Auth listener error:', err);
+                setAuthLoading(false);
+            }
+        );
         return unsubscribe;
     }, []);
 
-    const loginWithGoogle = () => signInWithPopup(auth, googleProvider);
-    const loginWithEmail = (email, password) => signInWithEmailAndPassword(auth, email, password);
-    const signupWithEmail = (email, password) => createUserWithEmailAndPassword(auth, email, password);
-    const resetPassword = (email) => sendPasswordResetEmail(auth, email);
-    const logout = () => signOut(auth);
+    const loginWithGoogle = useCallback(() => signInWithPopup(auth, googleProvider), []);
+    const loginWithEmail = useCallback((email, password) => signInWithEmailAndPassword(auth, email, password), []);
+    const signupWithEmail = useCallback((email, password) => createUserWithEmailAndPassword(auth, email, password), []);
+    const resetPassword = useCallback((email) => sendPasswordResetEmail(auth, email), []);
+    const logout = useCallback(() => signOut(auth), []);
 
-    const value = {
+    const value = useMemo(() => ({
         user,
+        authLoading,
         loginWithGoogle,
         loginWithEmail,
         signupWithEmail,
         resetPassword,
         logout
-    };
+    }), [user, authLoading, loginWithGoogle, loginWithEmail, signupWithEmail, resetPassword, logout]);
 
     return (
         <AuthContext.Provider value={value}>
-            {!loading && children}
+            {children}
         </AuthContext.Provider>
     );
 };

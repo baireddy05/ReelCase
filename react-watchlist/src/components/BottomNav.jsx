@@ -2,50 +2,44 @@ import React from 'react';
 import { Film, Tv, Compass } from 'lucide-react';
 import { useWatchlist } from '../contexts/WatchlistContext';
 
+const formatBadge = (count) => (count > 99 ? '99+' : String(count));
+
 const BottomNav = ({ activeTab, setActiveTab }) => {
     const { watchlist } = useWatchlist();
 
+    const items = [
+        { id: 'movies', label: 'Movies', Icon: Film, count: watchlist.movies.length },
+        { id: 'series', label: 'Series', Icon: Tv, count: watchlist.series.length },
+        { id: 'discover', label: 'Discover', Icon: Compass, count: 0 }
+    ];
+
     return (
-        <nav className="bottom-nav mobile-only" aria-label="Mobile Navigation">
-            <button 
-                type="button"
-                className={`nav-item ${activeTab === 'movies' ? 'active' : ''}`}
-                onClick={() => setActiveTab('movies')}
-                aria-selected={activeTab === 'movies'}
-            >
-                <div className="nav-icon-wrap">
-                    <Film size={20} />
-                    {watchlist.movies.length > 0 && (
-                        <span className="nav-badge">{watchlist.movies.length}</span>
-                    )}
-                </div>
-                <span>Movies</span>
-            </button>
-            <button 
-                type="button"
-                className={`nav-item ${activeTab === 'series' ? 'active' : ''}`}
-                onClick={() => setActiveTab('series')}
-                aria-selected={activeTab === 'series'}
-            >
-                <div className="nav-icon-wrap">
-                    <Tv size={20} />
-                    {watchlist.series.length > 0 && (
-                        <span className="nav-badge">{watchlist.series.length}</span>
-                    )}
-                </div>
-                <span>Series</span>
-            </button>
-            <button 
-                type="button"
-                className={`nav-item ${activeTab === 'discover' ? 'active' : ''}`}
-                onClick={() => setActiveTab('discover')}
-                aria-selected={activeTab === 'discover'}
-            >
-                <div className="nav-icon-wrap">
-                    <Compass size={20} />
-                </div>
-                <span>Discover</span>
-            </button>
+        <nav className="bottom-nav mobile-only" aria-label="Library navigation">
+            {items.map(({ id, label, Icon, count }) => {
+                const isActive = activeTab === id;
+                return (
+                    <button
+                        key={id}
+                        type="button"
+                        className={`nav-item ${isActive ? 'active' : ''}`}
+                        onClick={() => {
+                            setActiveTab(id);
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        aria-current={isActive ? 'page' : undefined}
+                    >
+                        <div className="nav-icon-wrap">
+                            <Icon size={19} aria-hidden="true" />
+                            {count > 0 && (
+                                <span className="nav-badge" aria-label={`${count} saved`}>
+                                    {formatBadge(count)}
+                                </span>
+                            )}
+                        </div>
+                        <span>{label}</span>
+                    </button>
+                );
+            })}
         </nav>
     );
 };

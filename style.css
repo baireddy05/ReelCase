@@ -1,18 +1,19 @@
 :root {
     /* Colors - Light Mode (Default) */
-    --bg-color: #f8fafc;
+    --bg-color: #f4f4f1;
     --container-bg: #ffffff;
-    --text-color: #1e293b;
-    --heading-color: #0f172a;
-    --subtle-text-color: #64748b;
-    --border-color: #e2e8f0;
+    --card-bg: #ffffff;
+    --text-color: #14161c;
+    --heading-color: #14161c;
+    --subtle-text-color: #555963;
+    --border-color: rgba(20, 22, 28, 0.12);
     --shadow-color: rgba(0, 0, 0, 0.05);
     --shadow-hover: rgba(0, 0, 0, 0.1);
-    --accent-color: #3b82f6;
-    --accent-hover: #2563eb;
-    --danger-color: #ef4444;
-    --success-color: #10b981;
-    --imdb-color: #f5c518;
+    --accent-color: #9a6e17;
+    --accent-hover: #7d5912;
+    --danger-color: #c9372c;
+    --success-color: #1f7a3e;
+    --imdb-color: #d9a441;
     
     /* Spacing & Sizing */
     --spacing-xs: 4px;
@@ -23,6 +24,18 @@
     --border-radius: 12px;
     --border-radius-sm: 8px;
     --nav-height: 60px;
+}
+
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
 }
 
 body {
@@ -41,16 +54,17 @@ button, a, input, select, textarea {
 }
 
 body.dark-mode {
-    --bg-color: #0f172a;
-    --container-bg: #1e293b;
-    --text-color: #f1f5f9;
-    --heading-color: #f8fafc;
-    --subtle-text-color: #94a3b8;
-    --border-color: #334155;
-    --shadow-color: rgba(0, 0, 0, 0.3);
-    --shadow-hover: rgba(0, 0, 0, 0.5);
-    --accent-color: #60a5fa;
-    --accent-hover: #93c5fd;
+    --bg-color: #0b0d12;
+    --container-bg: #14161c;
+    --card-bg: #14161c;
+    --text-color: #eceef2;
+    --heading-color: #eceef2;
+    --subtle-text-color: #9197a6;
+    --border-color: rgba(236, 238, 242, 0.12);
+    --shadow-color: rgba(0, 0, 0, 0.35);
+    --shadow-hover: rgba(0, 0, 0, 0.55);
+    --accent-color: #d9a441;
+    --accent-hover: #e5b75a;
 }
 
 body.modal-open {

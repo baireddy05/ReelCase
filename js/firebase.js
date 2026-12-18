@@ -3,8 +3,8 @@ import { state } from './state.js';
 
 // Firebase imports
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js";
-import { 
-    getAuth, 
+import {
+    getAuth,
     onAuthStateChanged,
     GoogleAuthProvider,
     signInWithPopup,
@@ -12,7 +12,7 @@ import {
     signInWithEmailAndPassword,
     signOut
 } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-auth.js";
-import { 
+import {
     getFirestore,
     doc,
     setDoc,
@@ -31,42 +31,51 @@ try {
     console.error("Firebase Initialization Error (check your config):", error);
 }
 
+const safeRemoveOffline = () => {
+    try { localStorage.removeItem('offline_watchlist'); } catch { /* ignore */ }
+};
+
 export const fb = {
     auth,
     db,
     unsubscribeSnapshot: null,
-    
+
     initAuthListener(onLogin, onLogout) {
         if (!auth) return;
-        onAuthStateChanged(auth, (user) => {
+        onAuthStateChanged(auth, async (user) => {
             if (user) {
-                console.log("User logged in:", user.uid);
                 state.user = user;
-                
-                // Sync any offline changes made when they were disconnected
-                const offlineWatchlist = localStorage.getItem('offline_watchlist');
-                if (offlineWatchlist) {
-                    try {
+
+                // Sync any offline changes before attaching snapshot listener
+                try {
+                    const offlineWatchlist = localStorage.getItem('offline_watchlist');
+                    if (offlineWatchlist) {
                         const parsed = JSON.parse(offlineWatchlist);
-                        if (parsed && (parsed.movies.length > 0 || parsed.series.length > 0)) {
-                            state.watchlist = parsed;
-                            this.saveWatchlist();
-                            localStorage.removeItem('offline_watchlist');
-                            console.log("Synced offline edits to Firestore");
+                        const movies = Array.isArray(parsed?.movies) ? parsed.movies : [];
+                        const series = Array.isArray(parsed?.series) ? parsed.series : [];
+                        if (movies.length > 0 || series.length > 0) {
+                            state.watchlist = { movies, series };
+                            const saved = await this.saveWatchlist();
+                            if (saved) safeRemoveOffline();
+                        } else {
+                            safeRemoveOffline();
                         }
-                    } catch(e) { console.error("Error syncing offline data", e); }
+                    }
+                } catch (e) {
+                    console.error("Error syncing offline data", e);
+                    safeRemoveOffline();
                 }
 
                 this.listenToUserWatchlist(user.uid);
-                if(onLogin) onLogin(user);
+                if (onLogin) onLogin(user);
             } else {
-                console.log("User logged out");
                 state.user = null;
-                state.watchlist = { movies: [], series: [] }; // Reset state
+                state.watchlist = { movies: [], series: [] };
                 if (this.unsubscribeSnapshot) {
                     this.unsubscribeSnapshot();
+                    this.unsubscribeSnapshot = null;
                 }
-                if(onLogout) onLogout();
+                if (onLogout) onLogout();
             }
         });
     },
@@ -77,28 +86,30 @@ export const fb = {
             await signInWithPopup(auth, provider);
         } catch (error) {
             console.error("Google Sign-In Error", error);
-            alert(error.message);
+            if (error?.code !== 'auth/popup-closed-by-user') {
+                alert(error.message);
+            }
         }
     },
 
     async signInWithEmail(email, password) {
-         if (!auth) return;
-         try {
-             await signInWithEmailAndPassword(auth, email, password);
-         } catch(error) {
-             console.error("Email Login Error", error);
-             alert(error.message);
-         }
+        if (!auth) return;
+        try {
+            await signInWithEmailAndPassword(auth, email, password);
+        } catch (error) {
+            console.error("Email Login Error", error);
+            alert(error.message);
+        }
     },
 
     async signUpWithEmail(email, password) {
-         if (!auth) return;
-         try {
-             await createUserWithEmailAndPassword(auth, email, password);
-         } catch(error) {
-             console.error("Email Sign-Up Error", error);
-             alert(error.message);
-         }
+        if (!auth) return;
+        try {
+            await createUserWithEmailAndPassword(auth, email, password);
+        } catch (error) {
+            console.error("Email Sign-Up Error", error);
+            alert(error.message);
+        }
     },
 
     async logout() {
@@ -112,6 +123,10 @@ export const fb = {
 
     listenToUserWatchlist(uid) {
         if (!db) return;
+        if (this.unsubscribeSnapshot) {
+            this.unsubscribeSnapshot();
+            this.unsubscribeSnapshot = null;
+        }
         const docRef = doc(db, "watchlists", uid);
         this.unsubscribeSnapshot = onSnapshot(docRef, (docSnap) => {
             if (docSnap.exists()) {
@@ -121,27 +136,29 @@ export const fb = {
                     series: Array.isArray(data.series) ? data.series : []
                 };
             } else {
-                // Initialize empty watchlist in Firestore
-                setDoc(docRef, { movies: [], series: [] });
+                setDoc(docRef, { movies: [], series: [] }).catch((err) => {
+                    console.error("Error initializing watchlist:", err);
+                });
                 state.watchlist = { movies: [], series: [] };
             }
-            // Trigger a re-render
             document.dispatchEvent(new CustomEvent('watchlistUpdated'));
         }, (error) => {
             console.error("Firestore Error:", error);
-            // Fallback for offline mode if it was cached
         });
     },
 
     async saveWatchlist() {
-        if (!db || !state.user) return;
+        if (!db || !state.user) return false;
         try {
             const docRef = doc(db, "watchlists", state.user.uid);
             await setDoc(docRef, state.watchlist);
+            return true;
         } catch (error) {
             console.error("Error saving watchlist:", error);
-            // Fallback to local storage if offline
-            localStorage.setItem('offline_watchlist', JSON.stringify(state.watchlist));
+            try {
+                localStorage.setItem('offline_watchlist', JSON.stringify(state.watchlist));
+            } catch { /* quota exceeded */ }
+            return false;
         }
     }
 };
