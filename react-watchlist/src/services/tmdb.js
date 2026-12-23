@@ -1,8 +1,57 @@
 export const SVG_PLACEHOLDER = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="500" height="750" viewBox="0 0 500 750"><rect width="500" height="750" fill="%2314161c"/><rect x="30" y="40" width="440" height="670" rx="14" fill="%23191c24" stroke="%23282c36" stroke-width="2"/><circle cx="250" cy="318" r="42" fill="%2320242e"/><polygon points="240,298 272,318 240,338" fill="%23d9a441"/><text x="250" y="408" dominant-baseline="middle" text-anchor="middle" fill="%23eceef2" font-family="system-ui,-apple-system,sans-serif" font-size="22" font-weight="600">No poster</text><text x="250" y="442" dominant-baseline="middle" text-anchor="middle" fill="%239197a6" font-family="system-ui,-apple-system,sans-serif" font-size="15">Artwork unavailable</text></svg>`;
 
+const DEFAULT_TMDB_BASES = [
+    '/api/tmdb',
+    'https://api.tmdb.org/3',
+    'https://api.themoviedb.org/3'
+];
+
+const configuredBase = import.meta.env.VITE_TMDB_BASE_URL?.trim().replace(/\/+$/, '');
+const TMDB_API_BASES = configuredBase
+    ? [configuredBase, ...DEFAULT_TMDB_BASES.filter(base => base !== configuredBase)]
+    : DEFAULT_TMDB_BASES;
+
+let activeTmdbBase = TMDB_API_BASES[0];
+
+const fetchWithTimeout = async (url, externalSignal, timeoutMs = 8000) => {
+    const controller = new AbortController();
+    let timedOut = false;
+
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+        if (externalSignal.aborted) {
+            const abortError = new Error('Aborted');
+            abortError.name = 'AbortError';
+            throw abortError;
+        }
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
+    const timeoutId = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+    }, timeoutMs);
+
+    try {
+        return await fetch(url, { signal: controller.signal });
+    } catch (error) {
+        if (timedOut) {
+            const timeoutError = new Error(`Request timed out after ${timeoutMs}ms`);
+            timeoutError.name = 'TimeoutError';
+            throw timeoutError;
+        }
+        throw error;
+    } finally {
+        clearTimeout(timeoutId);
+        if (externalSignal) {
+            externalSignal.removeEventListener('abort', onExternalAbort);
+        }
+    }
+};
+
 export const config = {
     tmdbApiKey: import.meta.env.VITE_TMDB_API_KEY || 'a6eb2bf522ddc0f66b5a3433b55d22a5',
-    tmdbBaseUrl: 'https://api.themoviedb.org/3',
+    tmdbBaseUrl: TMDB_API_BASES[0],
     tmdbImageBaseUrl: 'https://image.tmdb.org/t/p/w500',
     placeholder: SVG_PLACEHOLDER,
     region: 'IN'
@@ -95,16 +144,48 @@ const resolveEndpointType = (type) => (type === 'series' || type === 'tv' ? 'tv'
 
 export const tmdb = {
     async fetch(endpoint, params = '', options = {}) {
-        try {
-            const url = `${config.tmdbBaseUrl}${endpoint}?api_key=${config.tmdbApiKey}${params ? '&' + params : ''}`;
-            const response = await fetch(url, { signal: options.signal });
-            if (!response.ok) throw new Error(`HTTP Error: ${response.status}`);
-            return await response.json();
-        } catch (error) {
-            if (error?.name === 'AbortError') return null;
-            console.error('TMDB API Fetch Error:', error);
-            return null;
+        const bases = [activeTmdbBase, ...TMDB_API_BASES.filter(base => base !== activeTmdbBase)];
+        const querySuffix = `api_key=${config.tmdbApiKey}${params ? '&' + params : ''}`;
+        let lastError = null;
+
+        for (const base of bases) {
+            if (options.signal?.aborted) return null;
+            const url = `${base}${endpoint}?${querySuffix}`;
+
+            try {
+                const response = await fetchWithTimeout(url, options.signal, options.timeoutMs);
+                const contentType = response.headers.get('content-type') || '';
+                const isJson = contentType.includes('application/json');
+
+                if (!response.ok) {
+                    if (isJson && response.status < 500 && response.status !== 405 && response.status !== 429) {
+                        console.error(`TMDB API HTTP Error: ${response.status} (${base}${endpoint})`);
+                        return null;
+                    }
+                    lastError = new Error(`HTTP Error: ${response.status} from ${base}`);
+                    continue;
+                }
+
+                if (!isJson) {
+                    // Skip non-JSON responses (e.g. SPA index.html fallback when /api/tmdb isn't proxied)
+                    lastError = new Error(`Unexpected content-type "${contentType}" from ${base}`);
+                    continue;
+                }
+
+                const data = await response.json();
+                activeTmdbBase = base;
+                return data;
+            } catch (error) {
+                if (error?.name === 'AbortError' || options.signal?.aborted) return null;
+                lastError = error;
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) break;
+            }
         }
+
+        if (lastError) {
+            console.error('TMDB API Fetch Error:', lastError);
+        }
+        return null;
     },
 
     search(query, options = {}) {
