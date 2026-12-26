@@ -10,7 +10,7 @@
       "destination": "https://api.themoviedb.org/3/:path*"
     },
     {
-      "source": "/(.*)",
+      "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
   ]

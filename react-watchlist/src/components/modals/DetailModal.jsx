@@ -830,6 +830,7 @@ const DetailModal = ({ show, data, type: propType, onClose, onRequireAuth }) => 
                             tvId={data.id}
                             showTitle={title}
                             imdbId={imdbId}
+                            showStatus={data.status}
                             regularSeasons={regularSeasons}
                             progressState={{
                                 isInWatchlist,

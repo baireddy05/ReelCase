@@ -3372,6 +3372,40 @@ img {
     text-transform: uppercase;
 }
 
+.sg-source-switch {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    gap: 2px;
+}
+
+.sg-source-btn {
+    min-height: 22px;
+    padding: 0 8px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    cursor: pointer;
+    transition: background-color var(--m-out) var(--ease), color var(--m-out) var(--ease);
+}
+
+.sg-source-btn:hover {
+    color: var(--ink);
+}
+
+.sg-source-btn.active {
+    background: var(--accent);
+    color: var(--accent-ink);
+}
+
 .sg-loading-pill {
     display: inline-flex;
     align-items: center;
@@ -3538,6 +3572,21 @@ img {
 
 .sg-legend-clear:hover {
     text-decoration: underline;
+}
+
+/* Info / OMDb Fallback Notice Banner */
+.sg-notice-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--s-2) var(--s-3);
+    padding: 8px 12px;
+    border-radius: var(--r-sm);
+    background: var(--accent-soft);
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+    color: var(--ink);
+    font-size: 12px;
 }
 
 /* Error / Partial Failure Banner */
@@ -4234,6 +4283,18 @@ img {
 .sg-inspector-tier-text {
     font-weight: 500;
     opacity: 0.9;
+}
+
+.sg-inspector-alt-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: 11px;
+    font-weight: 500;
 }
 
 .sg-inspector-chip {

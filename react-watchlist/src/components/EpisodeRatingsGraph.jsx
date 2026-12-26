@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { tmdb, getPosterUrl, handleImageError } from '../services/tmdb';
+import { omdb, isShowEnded } from '../services/omdb';
 import {
     RATING_TIERS,
     computeShowRatingStats,
@@ -23,17 +24,47 @@ import {
     TrendingDown
 } from 'lucide-react';
 
+const RATING_SOURCE_KEY = 'reelcase:rating-source';
+
+const readPreferredSource = () => {
+    try {
+        const stored = typeof window !== 'undefined' ? window.localStorage.getItem(RATING_SOURCE_KEY) : null;
+        return stored === 'tmdb' ? 'tmdb' : 'imdb';
+    } catch {
+        return 'imdb';
+    }
+};
+
+const getOmdbNotice = (errorCode) => {
+    if (errorCode === 'unconfigured') {
+        return 'Add OMDB_API_KEY in Vercel or .env.local to enable IMDb ratings — showing TMDb for now.';
+    }
+    if (errorCode === 'auth') {
+        return 'OMDb rejected the API key — showing TMDb ratings instead.';
+    }
+    if (errorCode === 'rate_limit') {
+        return 'OMDb daily quota reached — showing TMDb ratings instead.';
+    }
+    return '';
+};
+
 const EpisodeRatingsGraph = ({
     tvId,
     showTitle,
     imdbId,
+    showStatus,
     regularSeasons = [],
     progressState,
     onMarkWatchedThrough
 }) => {
-    const [seasonsData, setSeasonsData] = useState({});
-    const [isLoading, setIsLoading] = useState(false);
-    const [failedSeasons, setFailedSeasons] = useState([]);
+    const [tmdbSeasonsData, setTmdbSeasonsData] = useState({});
+    const [omdbSeasonsData, setOmdbSeasonsData] = useState({});
+    const [isTmdbLoading, setIsTmdbLoading] = useState(false);
+    const [isOmdbLoading, setIsOmdbLoading] = useState(false);
+    const [tmdbFailedSeasons, setTmdbFailedSeasons] = useState([]);
+    const [omdbFailedSeasons, setOmdbFailedSeasons] = useState([]);
+    const [omdbErrorCode, setOmdbErrorCode] = useState(() => omdb.getSessionError());
+    const [preferredSource, setPreferredSource] = useState(readPreferredSource);
     const [viewMode, setViewMode] = useState('grid');
     const [inverted, setInverted] = useState(false);
     const [activeTier, setActiveTier] = useState(null);
@@ -41,6 +72,7 @@ const EpisodeRatingsGraph = ({
     const [hoveredEp, setHoveredEp] = useState(null);
     const [selectedKey, setSelectedKey] = useState(null);
     const [retryNonce, setRetryNonce] = useState(0);
+    const [omdbRetryNonce, setOmdbRetryNonce] = useState(0);
     const inspectorRef = useRef(null);
 
     const seasonsKey = useMemo(
@@ -56,9 +88,17 @@ const EpisodeRatingsGraph = ({
             .filter(n => Number.isFinite(n) && n > 0);
     }, [seasonsKey]);
 
-    const prevTvIdRef = useRef(tvId);
+    const ended = useMemo(() => isShowEnded(showStatus), [showStatus]);
+    const validImdbId = Boolean(imdbId && /^tt\d{6,10}$/.test(imdbId));
+    const effectiveSource = (preferredSource === 'imdb' && validImdbId && !omdbErrorCode) ? 'imdb' : 'tmdb';
+    const isLoading = effectiveSource === 'imdb' ? isOmdbLoading : isTmdbLoading;
+    const failedSeasons = effectiveSource === 'imdb' ? omdbFailedSeasons : tmdbFailedSeasons;
+    const sourceLabel = effectiveSource === 'imdb' ? 'IMDb' : 'TMDb';
 
-    // Reset UI selection and fetch/hydrate all regular seasons with bounded concurrency
+    const prevTvIdRef = useRef(tvId);
+    const prevImdbIdRef = useRef(imdbId);
+
+    // Reset UI selection and fetch/hydrate TMDb season details (metadata + TMDb ratings)
     useEffect(() => {
         const switchedShow = prevTvIdRef.current !== tvId;
         prevTvIdRef.current = tvId;
@@ -69,13 +109,16 @@ const EpisodeRatingsGraph = ({
             setSelectedKey(null);
             setListSeasonFilter('all');
             setInverted(false);
-            setFailedSeasons([]);
+            setTmdbFailedSeasons([]);
+            setOmdbFailedSeasons([]);
+            setOmdbSeasonsData({});
             setRetryNonce(0);
+            setOmdbRetryNonce(0);
         }
 
         if (!tvId || seasonNumbers.length === 0) {
-            setSeasonsData({});
-            setIsLoading(false);
+            setTmdbSeasonsData({});
+            setIsTmdbLoading(false);
             return undefined;
         }
 
@@ -92,9 +135,9 @@ const EpisodeRatingsGraph = ({
         }
 
         if (switchedShow) {
-            setSeasonsData(cachedNow);
+            setTmdbSeasonsData(cachedNow);
         } else if (Object.keys(cachedNow).length > 0) {
-            setSeasonsData(prev => {
+            setTmdbSeasonsData(prev => {
                 let changed = false;
                 for (const key of Object.keys(cachedNow)) {
                     if (prev[key] !== cachedNow[key]) {
@@ -107,33 +150,109 @@ const EpisodeRatingsGraph = ({
         }
 
         if (missing.length === 0) {
-            setIsLoading(false);
-            setFailedSeasons([]);
+            setIsTmdbLoading(false);
+            setTmdbFailedSeasons([]);
             return undefined;
         }
 
-        setIsLoading(true);
-        setFailedSeasons([]);
+        setIsTmdbLoading(true);
+        setTmdbFailedSeasons([]);
 
         tmdb.getSeasonsBatch(tvId, missing, {
             concurrency: 5,
             isCancelled: () => cancelled,
             onSeasonLoaded: (chunk) => {
                 if (cancelled) return;
-                setSeasonsData(prev => ({ ...prev, ...chunk }));
+                setTmdbSeasonsData(prev => ({ ...prev, ...chunk }));
             }
         }).then(({ failed }) => {
             if (cancelled) return;
-            setFailedSeasons(failed);
-            setIsLoading(false);
+            setTmdbFailedSeasons(failed);
+            setIsTmdbLoading(false);
         });
 
         return () => { cancelled = true; };
     }, [tvId, seasonNumbers, retryNonce]);
 
+    // Fetch/hydrate OMDb IMDb episode ratings only when IMDb source is desired and available
+    useEffect(() => {
+        const switchedImdb = prevImdbIdRef.current !== imdbId;
+        prevImdbIdRef.current = imdbId;
+
+        if (!validImdbId || seasonNumbers.length === 0 || preferredSource !== 'imdb') {
+            if (switchedImdb) setOmdbSeasonsData({});
+            setIsOmdbLoading(false);
+            return undefined;
+        }
+
+        const existingErr = omdb.getSessionError();
+        if (existingErr) {
+            setOmdbErrorCode(existingErr);
+            setIsOmdbLoading(false);
+            return undefined;
+        }
+
+        let cancelled = false;
+        const cachedNow = {};
+        const missing = [];
+        for (const sNum of seasonNumbers) {
+            const cached = omdb.getCachedSeason(imdbId, sNum);
+            if (cached !== undefined) {
+                cachedNow[sNum] = cached; // may be null for confirmed not-found seasons
+            } else {
+                missing.push(sNum);
+            }
+        }
+
+        if (switchedImdb) {
+            setOmdbSeasonsData(cachedNow);
+        } else if (Object.keys(cachedNow).length > 0) {
+            setOmdbSeasonsData(prev => {
+                let changed = false;
+                for (const key of Object.keys(cachedNow)) {
+                    if (prev[key] !== cachedNow[key]) {
+                        changed = true;
+                        break;
+                    }
+                }
+                return changed ? { ...prev, ...cachedNow } : prev;
+            });
+        }
+
+        if (missing.length === 0) {
+            setIsOmdbLoading(false);
+            setOmdbFailedSeasons([]);
+            return undefined;
+        }
+
+        setIsOmdbLoading(true);
+        setOmdbFailedSeasons([]);
+
+        omdb.getSeasonsBatch(imdbId, missing, {
+            isEnded: ended,
+            concurrency: 4,
+            isCancelled: () => cancelled,
+            onSeasonLoaded: (chunk) => {
+                if (cancelled) return;
+                setOmdbSeasonsData(prev => ({ ...prev, ...chunk }));
+            }
+        }).then(({ failed, errorCode }) => {
+            if (cancelled) return;
+            if (errorCode) {
+                setOmdbErrorCode(errorCode);
+                setOmdbFailedSeasons([]);
+            } else {
+                setOmdbFailedSeasons(failed);
+            }
+            setIsOmdbLoading(false);
+        });
+
+        return () => { cancelled = true; };
+    }, [imdbId, validImdbId, seasonNumbers, preferredSource, ended, omdbRetryNonce]);
+
     const stats = useMemo(
-        () => computeShowRatingStats(regularSeasons, seasonsData),
-        [regularSeasons, seasonsData]
+        () => computeShowRatingStats(regularSeasons, tmdbSeasonsData, omdbSeasonsData, effectiveSource),
+        [regularSeasons, tmdbSeasonsData, omdbSeasonsData, effectiveSource]
     );
 
     const loadedSeasonCount = useMemo(
@@ -176,7 +295,28 @@ const EpisodeRatingsGraph = ({
     }, []);
 
     const handleRetryFailed = useCallback(() => {
-        setRetryNonce(n => n + 1);
+        if (effectiveSource === 'imdb') {
+            omdb.resetSessionError();
+            setOmdbErrorCode(null);
+            setOmdbRetryNonce(n => n + 1);
+        } else {
+            setRetryNonce(n => n + 1);
+        }
+    }, [effectiveSource]);
+
+    const handleSourceChange = useCallback((nextSource) => {
+        setPreferredSource(nextSource);
+        setActiveTier(null);
+        try {
+            window.localStorage.setItem(RATING_SOURCE_KEY, nextSource);
+        } catch {
+            // Ignore storage errors
+        }
+        if (nextSource === 'imdb' && omdb.getSessionError()) {
+            omdb.resetSessionError();
+            setOmdbErrorCode(null);
+            setOmdbRetryNonce(n => n + 1);
+        }
     }, []);
 
     const isCurrentProgress = useCallback((seasonNum, epNum) => (
@@ -280,9 +420,32 @@ const EpisodeRatingsGraph = ({
                 <div className="sg-title-group">
                     <div className="sg-title-row">
                         <h2>Episode ratings</h2>
-                        <span className="sg-source-badge" title="Live per-episode ratings fetched from TMDb">
-                            TMDb
-                        </span>
+                        {validImdbId ? (
+                            <div className="sg-source-switch" role="group" aria-label="Rating source">
+                                <button
+                                    type="button"
+                                    className={`sg-source-btn${effectiveSource === 'imdb' ? ' active' : ''}`}
+                                    aria-pressed={effectiveSource === 'imdb'}
+                                    onClick={() => handleSourceChange('imdb')}
+                                    title="IMDb episode ratings via OMDb"
+                                >
+                                    IMDb
+                                </button>
+                                <button
+                                    type="button"
+                                    className={`sg-source-btn${effectiveSource === 'tmdb' ? ' active' : ''}`}
+                                    aria-pressed={effectiveSource === 'tmdb'}
+                                    onClick={() => handleSourceChange('tmdb')}
+                                    title="TMDb episode ratings"
+                                >
+                                    TMDb
+                                </button>
+                            </div>
+                        ) : (
+                            <span className="sg-source-badge" title="Live per-episode ratings fetched from TMDb">
+                                TMDb
+                            </span>
+                        )}
                         {isLoading && (
                             <span className="sg-loading-pill mono-num">
                                 {loadedSeasonCount}/{stats.seasons.length} seasons
@@ -325,8 +488,8 @@ const EpisodeRatingsGraph = ({
                         ) : (
                             <span className="sg-summary-stat">
                                 {isLoading
-                                    ? 'Loading episode ratings…'
-                                    : `${stats.totalEpisodes} episodes · No ratings recorded on TMDb yet`}
+                                    ? `Loading ${sourceLabel} episode ratings…`
+                                    : `${stats.totalEpisodes} episodes · No ratings recorded on ${sourceLabel} yet`}
                             </span>
                         )}
                     </div>
@@ -401,10 +564,24 @@ const EpisodeRatingsGraph = ({
                 )}
             </div>
 
+            {preferredSource === 'imdb' && validImdbId && omdbErrorCode && (
+                <div className="sg-notice-banner">
+                    <span>{getOmdbNotice(omdbErrorCode)}</span>
+                    <button
+                        type="button"
+                        className="sg-retry-btn"
+                        onClick={() => handleSourceChange('imdb')}
+                    >
+                        <RefreshCw size={13} aria-hidden="true" />
+                        Retry IMDb
+                    </button>
+                </div>
+            )}
+
             {failedSeasons.length > 0 && (
                 <div className="sg-error-banner">
                     <span>
-                        Could not load {failedSeasons.length === 1 ? `Season ${failedSeasons[0]}` : `Seasons ${failedSeasons.join(', ')}`}.
+                        Could not load {sourceLabel} {failedSeasons.length === 1 ? `Season ${failedSeasons[0]}` : `Seasons ${failedSeasons.join(', ')}`}.
                     </span>
                     <button type="button" className="sg-retry-btn" onClick={handleRetryFailed}>
                         <RefreshCw size={13} aria-hidden="true" />
@@ -699,6 +876,16 @@ const EpisodeRatingsGraph = ({
                                     {selectedEpisode.rating !== null ? selectedEpisode.rating.toFixed(1) : 'N/A'}
                                     <span className="sg-inspector-tier-text">· {selectedEpisode.tier.label}</span>
                                 </span>
+                                {effectiveSource === 'imdb' && selectedEpisode.tmdb_rating !== null && (
+                                    <span className="sg-inspector-alt-chip" title="TMDb rating for this episode">
+                                        TMDb {selectedEpisode.tmdb_rating.toFixed(1)}
+                                    </span>
+                                )}
+                                {effectiveSource === 'tmdb' && selectedEpisode.imdb_rating !== null && (
+                                    <span className="sg-inspector-alt-chip" title="IMDb rating for this episode">
+                                        IMDb {selectedEpisode.imdb_rating.toFixed(1)}
+                                    </span>
+                                )}
                                 {selectedEpisode.vote_count > 0 && (
                                     <span className="sg-inspector-chip">{formatVoteCount(selectedEpisode.vote_count)}</span>
                                 )}
@@ -739,6 +926,18 @@ const EpisodeRatingsGraph = ({
                                             : `Mark watched through S${selectedEpisode.season_number}E${selectedEpisode.episode_number}`}
                                     </button>
                                 )}
+                                {(selectedEpisode.imdb_id || imdbId) && (
+                                    <a
+                                        href={selectedEpisode.imdb_id
+                                            ? `https://www.imdb.com/title/${encodeURIComponent(selectedEpisode.imdb_id)}/`
+                                            : `https://www.imdb.com/title/${encodeURIComponent(imdbId)}/episodes/?season=${selectedEpisode.season_number}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="sg-ext-link"
+                                    >
+                                        {selectedEpisode.imdb_id ? 'IMDb' : `IMDb S${selectedEpisode.season_number}`} <ExternalLink size={12} aria-hidden="true" />
+                                    </a>
+                                )}
                                 <a
                                     href={`https://www.themoviedb.org/tv/${encodedTvId}/season/${selectedEpisode.season_number}/episode/${selectedEpisode.episode_number}`}
                                     target="_blank"
@@ -747,16 +946,6 @@ const EpisodeRatingsGraph = ({
                                 >
                                     TMDb <ExternalLink size={12} aria-hidden="true" />
                                 </a>
-                                {imdbId && (
-                                    <a
-                                        href={`https://www.imdb.com/title/${encodeURIComponent(imdbId)}/episodes/?season=${selectedEpisode.season_number}`}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="sg-ext-link"
-                                    >
-                                        IMDb S{selectedEpisode.season_number} <ExternalLink size={12} aria-hidden="true" />
-                                    </a>
-                                )}
                             </div>
                         </div>
                     </div>

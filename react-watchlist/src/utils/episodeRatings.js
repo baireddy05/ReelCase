@@ -80,43 +80,30 @@ export const formatVoteCount = (count) => {
     return `${num.toLocaleString('en-US')} ${num === 1 ? 'vote' : 'votes'}`;
 };
 
-export const buildSeasonModel = (seasonMeta, seasonData) => {
+export const buildSeasonModel = (seasonMeta, tmdbSeasonData, omdbSeasonData = undefined, source = 'tmdb') => {
     const seasonNumber = seasonMeta.season_number;
-    const rawEpisodes = Array.isArray(seasonData?.episodes) ? seasonData.episodes : [];
-    const expectedCount = Math.max(Number(seasonMeta.episode_count) || 0, rawEpisodes.length);
+    const rawTmdbEpisodes = Array.isArray(tmdbSeasonData?.episodes) ? tmdbSeasonData.episodes : [];
+    const omdbEpisodesMap = omdbSeasonData?.episodes || {};
+    const omdbEpCount = Object.keys(omdbEpisodesMap).reduce((max, k) => Math.max(max, Number(k) || 0), 0);
+    const expectedCount = Math.max(Number(seasonMeta.episode_count) || 0, rawTmdbEpisodes.length, omdbEpCount);
 
-    const byEpNum = new Map();
-    for (const ep of rawEpisodes) {
+    const tmdbByEp = new Map();
+    for (const ep of rawTmdbEpisodes) {
         const epNum = Number(ep?.episode_number);
         if (Number.isFinite(epNum) && epNum > 0) {
-            const rawVote = Number(ep.vote_average);
-            const voteCount = Number(ep.vote_count) || 0;
-            const hasRating = Number.isFinite(rawVote) && rawVote > 0 && voteCount > 0;
-            const rounded = hasRating ? roundRating(rawVote) : null;
-            byEpNum.set(epNum, {
-                id: ep.id || `${seasonNumber}-${epNum}`,
-                season_number: seasonNumber,
-                episode_number: epNum,
-                name: ep.name || `Episode ${epNum}`,
-                overview: ep.overview || '',
-                air_date: ep.air_date || '',
-                runtime: Number(ep.runtime) > 0 ? Number(ep.runtime) : null,
-                still_path: ep.still_path || null,
-                raw_rating: hasRating ? rawVote : null,
-                rating: rounded,
-                vote_count: voteCount,
-                tier: getRatingTier(rounded),
-                upcoming: isUpcomingAirDate(ep.air_date),
-                placeholder: false
-            });
+            tmdbByEp.set(epNum, ep);
         }
     }
 
+    const useImdb = source === 'imdb';
+    const byEpNum = new Map();
     const episodes = [];
+
     for (let epNum = 1; epNum <= expectedCount; epNum++) {
-        if (byEpNum.has(epNum)) {
-            episodes.push(byEpNum.get(epNum));
-        } else {
+        const tmdbEp = tmdbByEp.get(epNum) || null;
+        const omdbEp = omdbEpisodesMap[epNum] || null;
+
+        if (!tmdbEp && !omdbEp) {
             episodes.push({
                 id: `placeholder-${seasonNumber}-${epNum}`,
                 season_number: seasonNumber,
@@ -126,6 +113,12 @@ export const buildSeasonModel = (seasonMeta, seasonData) => {
                 air_date: '',
                 runtime: null,
                 still_path: null,
+                imdb_id: null,
+                tmdb_raw_rating: null,
+                tmdb_rating: null,
+                tmdb_vote_count: 0,
+                imdb_raw_rating: null,
+                imdb_rating: null,
                 raw_rating: null,
                 rating: null,
                 vote_count: 0,
@@ -133,7 +126,48 @@ export const buildSeasonModel = (seasonMeta, seasonData) => {
                 upcoming: false,
                 placeholder: true
             });
+            continue;
         }
+
+        const rawTmdbVote = Number(tmdbEp?.vote_average);
+        const tmdbVoteCount = Number(tmdbEp?.vote_count) || 0;
+        const hasTmdbRating = Number.isFinite(rawTmdbVote) && rawTmdbVote > 0 && tmdbVoteCount > 0;
+        const tmdbRounded = hasTmdbRating ? roundRating(rawTmdbVote) : null;
+
+        const rawImdbVote = Number(omdbEp?.raw_rating);
+        const hasImdbRating = Number.isFinite(rawImdbVote) && rawImdbVote > 0;
+        const imdbRounded = hasImdbRating ? roundRating(rawImdbVote) : null;
+
+        const activeRaw = useImdb ? (hasImdbRating ? rawImdbVote : null) : (hasTmdbRating ? rawTmdbVote : null);
+        const activeRounded = useImdb ? imdbRounded : tmdbRounded;
+        const activeVoteCount = useImdb ? 0 : tmdbVoteCount;
+        const airDate = tmdbEp?.air_date || omdbEp?.air_date || '';
+
+        const merged = {
+            id: tmdbEp?.id || omdbEp?.imdb_id || `${seasonNumber}-${epNum}`,
+            season_number: seasonNumber,
+            episode_number: epNum,
+            name: tmdbEp?.name || omdbEp?.name || `Episode ${epNum}`,
+            overview: tmdbEp?.overview || '',
+            air_date: airDate,
+            runtime: Number(tmdbEp?.runtime) > 0 ? Number(tmdbEp.runtime) : null,
+            still_path: tmdbEp?.still_path || null,
+            imdb_id: omdbEp?.imdb_id || null,
+            tmdb_raw_rating: hasTmdbRating ? rawTmdbVote : null,
+            tmdb_rating: tmdbRounded,
+            tmdb_vote_count: tmdbVoteCount,
+            imdb_raw_rating: hasImdbRating ? rawImdbVote : null,
+            imdb_rating: imdbRounded,
+            raw_rating: activeRaw,
+            rating: activeRounded,
+            vote_count: activeVoteCount,
+            tier: getRatingTier(activeRounded),
+            upcoming: isUpcomingAirDate(airDate),
+            placeholder: false
+        };
+
+        byEpNum.set(epNum, merged);
+        episodes.push(merged);
     }
 
     let sum = 0;
@@ -149,10 +183,11 @@ export const buildSeasonModel = (seasonMeta, seasonData) => {
 
     const rawAvg = ratedCount > 0 ? sum / ratedCount : null;
     const avg = rawAvg !== null ? roundRating(rawAvg) : null;
+    const isLoaded = useImdb ? omdbSeasonData !== undefined : Boolean(tmdbSeasonData);
 
     return {
         season_number: seasonNumber,
-        name: seasonMeta.name || seasonData?.name || `Season ${seasonNumber}`,
+        name: seasonMeta.name || tmdbSeasonData?.name || `Season ${seasonNumber}`,
         episodes,
         episodeByNumber: byEpNum,
         episodeCount: episodes.length,
@@ -160,12 +195,18 @@ export const buildSeasonModel = (seasonMeta, seasonData) => {
         totalVotes,
         avg,
         avgTier: getRatingTier(avg),
-        loaded: Boolean(seasonData)
+        loaded: isLoaded
     };
 };
 
-export const computeShowRatingStats = (regularSeasons, seasonsDataByNumber) => {
-    const seasons = regularSeasons.map((meta) => buildSeasonModel(meta, seasonsDataByNumber[meta.season_number] || null));
+export const computeShowRatingStats = (regularSeasons, tmdbSeasonsByNumber, omdbSeasonsByNumber = {}, source = 'tmdb') => {
+    const seasons = regularSeasons.map((meta) => {
+        const sNum = meta.season_number;
+        const omdbSeason = Object.prototype.hasOwnProperty.call(omdbSeasonsByNumber, sNum)
+            ? omdbSeasonsByNumber[sNum]
+            : undefined;
+        return buildSeasonModel(meta, tmdbSeasonsByNumber[sNum] || null, omdbSeason, source);
+    });
     const tierCounts = Object.fromEntries(RATING_TIERS.map((t) => [t.key, 0]));
 
     const ratedEpisodes = [];
