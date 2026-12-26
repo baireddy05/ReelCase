@@ -129,7 +129,7 @@ export const getYear = (dateOrItem) => {
 
 const cache = new Map();
 const inFlight = new Map();
-const MAX_CACHE_ENTRIES = 160;
+const MAX_CACHE_ENTRIES = 360;
 
 const setCache = (key, value) => {
     if (cache.has(key)) cache.delete(key);
@@ -249,6 +249,11 @@ export const tmdb = {
         return promise;
     },
 
+    getCachedSeasonDetails(tvId, seasonNumber) {
+        if (!tvId) return null;
+        return cache.get(`tv-${tvId}-season-${seasonNumber}`) || null;
+    },
+
     async getSeasonDetails(tvId, seasonNumber) {
         if (!tvId) return null;
         const cacheKey = `tv-${tvId}-season-${seasonNumber}`;
@@ -268,6 +273,48 @@ export const tmdb = {
 
         inFlight.set(cacheKey, promise);
         return promise;
+    },
+
+    async getSeasonsBatch(tvId, seasonNumbers = [], { concurrency = 5, onSeasonLoaded, isCancelled } = {}) {
+        const loaded = {};
+        const failed = [];
+        const uniqueSeasons = [...new Set(seasonNumbers.map(Number).filter(n => Number.isFinite(n) && n > 0))];
+        const toFetch = [];
+
+        for (const sNum of uniqueSeasons) {
+            const cached = this.getCachedSeasonDetails(tvId, sNum);
+            if (cached) {
+                loaded[sNum] = cached;
+            } else {
+                toFetch.push(sNum);
+            }
+        }
+
+        if (Object.keys(loaded).length > 0 && onSeasonLoaded && !isCancelled?.()) {
+            onSeasonLoaded({ ...loaded });
+        }
+
+        let nextIdx = 0;
+        const workerCount = Math.min(Math.max(1, concurrency), toFetch.length);
+
+        const worker = async () => {
+            while (nextIdx < toFetch.length) {
+                if (isCancelled?.()) return;
+                const currentIdx = nextIdx++;
+                const sNum = toFetch[currentIdx];
+                const data = await this.getSeasonDetails(tvId, sNum);
+                if (isCancelled?.()) return;
+                if (data) {
+                    loaded[sNum] = data;
+                    if (onSeasonLoaded) onSeasonLoaded({ [sNum]: data });
+                } else {
+                    failed.push(sNum);
+                }
+            }
+        };
+
+        await Promise.all(Array.from({ length: workerCount }, worker));
+        return { loaded, failed };
     },
 
     async getCredits(id, type) {

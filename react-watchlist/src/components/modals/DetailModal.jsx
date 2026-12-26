@@ -5,6 +5,7 @@ import { calculateSeriesProgress } from '../../utils/seriesProgress';
 import { useAuth } from '../../contexts/AuthContext';
 import { useModalLock } from '../../utils/modalLock';
 import { notify } from '../../utils/notifications';
+import EpisodeRatingsGraph from '../EpisodeRatingsGraph';
 import {
     Check,
     Plus,
@@ -328,6 +329,31 @@ const DetailModal = ({ show, data, type: propType, onClose, onRequireAuth }) => 
                 status: isAllDone ? 'completed' : (epNum > 0 ? 'watching' : 'plan_to_watch'),
                 watched: isAllDone
             });
+        }
+    };
+
+    const handleMarkWatchedThrough = (seasonNumber, episodeNumber) => {
+        const sNum = Number(seasonNumber);
+        const epNum = Number(episodeNumber);
+        setSelectedSeason(sNum);
+        setSelectedEpisode(epNum);
+
+        if (isInWatchlist) {
+            const lastSeason = regularSeasons.length > 0 ? regularSeasons[regularSeasons.length - 1] : null;
+            const lastSeasonNum = lastSeason ? lastSeason.season_number : totalSeasons;
+            const targetSeasonObj = regularSeasons.find(s => s.season_number === sNum);
+            const targetMaxEp = Number(targetSeasonObj?.episode_count) || 0;
+            const isAllDone = sNum === lastSeasonNum && targetMaxEp > 0 && epNum >= targetMaxEp;
+
+            updateSeriesProgress(data.id, {
+                currentSeason: sNum,
+                currentEpisode: epNum,
+                status: isAllDone ? 'completed' : (epNum > 0 ? 'watching' : 'plan_to_watch'),
+                watched: isAllDone
+            });
+            notify(`Progress updated to S${sNum} · E${epNum}`, 'success');
+        } else {
+            notify(`Selected S${sNum} · E${epNum} — add to library to save`, 'info');
         }
     };
 
@@ -797,7 +823,25 @@ const DetailModal = ({ show, data, type: propType, onClose, onRequireAuth }) => 
                             <h2>Synopsis</h2>
                             <p className="detail-plot">{data.overview || 'No synopsis provided for this title.'}</p>
                         </div>
+                    </div>
 
+                    {!isMovie && (
+                        <EpisodeRatingsGraph
+                            tvId={data.id}
+                            showTitle={title}
+                            imdbId={imdbId}
+                            regularSeasons={regularSeasons}
+                            progressState={{
+                                isInWatchlist,
+                                isCompleted: Boolean(watchlistItem?.watched || watchlistItem?.status === 'completed'),
+                                currentSeason: isInWatchlist ? (Number(watchlistItem?.currentSeason) || 1) : selectedSeason,
+                                currentEpisode: isInWatchlist ? (Number(watchlistItem?.currentEpisode) || 0) : selectedEpisode
+                            }}
+                            onMarkWatchedThrough={handleMarkWatchedThrough}
+                        />
+                    )}
+
+                    <div className="detail-below-fold">
                         <div className="detail-section">
                             <h2>Where to watch · {regionLabel}</h2>
                             {providerGroups.length > 0 ? (
@@ -925,6 +969,16 @@ const DetailModal = ({ show, data, type: propType, onClose, onRequireAuth }) => 
                                         className="external-link-btn"
                                     >
                                         IMDb ↗
+                                    </a>
+                                )}
+                                {!isMovie && (
+                                    <a
+                                        href={`https://seriesgraph.com/show/${encodeURIComponent(data.id)}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="external-link-btn"
+                                    >
+                                        SeriesGraph ↗
                                     </a>
                                 )}
                                 <a
